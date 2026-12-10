@@ -5,6 +5,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#define TASK_NONE 0xFFu
+
 typedef enum {
     TASK_UNUSED = 0,
     TASK_READY,
@@ -16,23 +18,31 @@ typedef enum {
 
 typedef struct task {
     uint32_t     *stack_ptr;
-    void         *stack_base;
-    size_t        stack_bytes;
     void       *(*entry)(void *);
+#if ENABLE_TASK_JOIN
+    union {
+        void     *arg;
+        void     *exit_value;
+    };
+#else
     void         *arg;
-    void         *exit_value;
+#endif
     uint32_t      wake_tick;
-    uint16_t      id;
+#if ENABLE_TASK_ERRNO
+    int           task_errno;
+#endif
+    uint8_t       id;
     uint8_t       priority;
 #if MUTEX_PRIORITY_INHERIT
     uint8_t       base_priority;
 #endif
     uint8_t       state;
-    uint8_t       detached;
-    int           task_errno;
-    struct task  *next;
-    struct task  *prev;
-    struct task  *joiner;
+    uint8_t       flags;
+    uint8_t       next;
+    uint8_t       prev;
+#if ENABLE_TASK_JOIN
+    uint8_t       joiner;
+#endif
 } task_t;
 
 /** Initializes scheduler pools and creates the idle task. */
@@ -41,10 +51,15 @@ void sched_init(void);
 /** Starts scheduling tasks (returns on host once all user tasks exit). */
 void sched_start(void);
 
-/** Creates a task; returns 0 on success or positive errno on failure. */
+/** Creates a dynamic task; returns 0 on success or positive errno on failure. */
 int sched_task_create(uint16_t *out_id, void *stack_addr, size_t stack_bytes,
                       uint8_t priority, uint8_t detached,
                       void *(*entry)(void *), void *arg);
+
+/** Creates a task from caller-supplied TCB and stack; returns 0 or positive errno. */
+int sched_task_create_static(task_t *tcb, void *stack_addr, size_t stack_bytes,
+                             uint8_t priority, uint8_t detached,
+                             void *(*entry)(void *), void *arg, uint16_t *out_id);
 
 /** Terminates the calling task and stores exit_value for joiners. */
 _Noreturn void sched_task_exit(void *exit_value);
@@ -64,14 +79,17 @@ void sched_sleep_ticks(uint32_t ticks);
 /** Returns the calling task pointer, or NULL before sched_start(). */
 task_t *sched_current(void);
 
-/** Blocks the current task on a wait queue; caller must hold arch_irq_lock(). */
-void sched_wait_enqueue(task_t **head, task_t **tail, uint32_t irq_key);
+/** Returns task pointer for slot id, or NULL if invalid or unused. */
+task_t *sched_task(uint8_t id);
 
-/** Wakes the highest-priority/first task on a wait queue; returns 1 if woken. */
-int sched_wait_wake_one(task_t **head, task_t **tail);
+/** Blocks the current task on a wait queue; caller must hold arch_irq_lock(). */
+void sched_wait_enqueue(uint8_t *head, uint8_t *tail, uint32_t irq_key);
+
+/** Wakes the first task on a wait queue; returns 1 if woken. */
+int sched_wait_wake_one(uint8_t *head, uint8_t *tail);
 
 /** Wakes all tasks waiting on a wait queue; returns count woken. */
-int sched_wait_wake_all(task_t **head, task_t **tail);
+int sched_wait_wake_all(uint8_t *head, uint8_t *tail);
 
 /** Boosts or restores task priority for mutex priority inheritance. */
 void sched_set_priority(task_t *task, uint8_t priority);

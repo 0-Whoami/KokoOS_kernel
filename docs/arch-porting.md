@@ -22,7 +22,8 @@ To support a new CPU architecture under `kernel/arch/<name>/`, implement the int
 
 ---
 
-## 2. Existing Backends
+## 2. Existing Backends & Stack Sizing
 
 - **`arch/host/arch.c`**: Linux host simulation using `<ucontext.h>` and monotonic clock syscalls (no hardware required; powers `make test` and `make run`).
 - **`arch/arm/armv7em/arch.c` + `context.S`**: Cortex-M4/M7 backend using SysTick, PendSV, and conditional FPU register stacking (`#if HAS_FPU`).
+- **Stack invariants**: User stacks must be at least `512` bytes (`DEFAULT_STACK_SIZE >= 512`), and the dedicated idle stack (`IDLE_STACK_SIZE >= 256`, default `8192` on `TARGET_HOST` for `<ucontext.h>` / signal frames, `512` on bare-metal) is allocated separately from `default_stacks[][]`.

@@ -8,6 +8,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+_Static_assert(sizeof(pthread_mutex_t) == 5, "pthread_mutex_t must be 5 bytes");
+_Static_assert(sizeof(pthread_cond_t) == 2, "pthread_cond_t must be 2 bytes");
+
 #define ASSERT_TRUE(cond)                                                   \
     do                                                                      \
     {                                                                       \
@@ -149,6 +152,99 @@ static void test_accel_primitives(void)
     ASSERT_TRUE(accel_dot_i16(a, b, 4u) == (5 - 12 - 21 + 32));
 }
 
+static task_t static_tcb;
+static uint8_t static_stack[DEFAULT_STACK_SIZE] __attribute__((aligned(16)));
+static volatile int static_det_done;
+static volatile int static_detach_done;
+
+static void *static_join_worker(void *arg)
+{
+    ASSERT_TRUE((uintptr_t)arg == 0x1234u);
+    return (void *)(uintptr_t)0x5678u;
+}
+
+static void *static_det_worker(void *arg)
+{
+    ASSERT_TRUE((uintptr_t)arg == 0xCAFEu);
+    static_det_done = 1;
+    sched_task_exit((void *)(uintptr_t)0xDEADu);
+}
+
+static void *static_detach_worker(void *arg)
+{
+    int sleep_first = *(int *)arg;
+    if (sleep_first) {
+        sched_sleep_ticks(2);
+    }
+    static_detach_done = 1;
+    return NULL;
+}
+
+static void *static_task_test_driver(void *arg)
+{
+    (void)arg;
+    uint16_t sid = 0;
+
+    /* Invalid parameter checks */
+    ASSERT_TRUE(sched_task_create_static(NULL, static_stack, sizeof(static_stack),
+                                         10, 0, static_join_worker, NULL, &sid) == EINVAL);
+    ASSERT_TRUE(sched_task_create_static(&static_tcb, NULL, sizeof(static_stack),
+                                         10, 0, static_join_worker, NULL, &sid) == EINVAL);
+    ASSERT_TRUE(sched_task_create_static(&static_tcb, static_stack, 256u,
+                                         10, 0, static_join_worker, NULL, &sid) == EINVAL);
+    ASSERT_TRUE(sched_task_create_static(&static_tcb, static_stack, sizeof(static_stack),
+                                         10, 0, NULL, NULL, &sid) == EINVAL);
+    ASSERT_TRUE(sched_task_create_static(&static_tcb, static_stack, sizeof(static_stack),
+                                         (uint8_t)(MAX_PRIORITIES - 1), 0,
+                                         static_join_worker, NULL, &sid) == EINVAL);
+
+    /* Joinable static task + exit_value/arg union check */
+    ASSERT_TRUE(sched_task_create_static(&static_tcb, static_stack, sizeof(static_stack),
+                                         8, 0, static_join_worker,
+                                         (void *)(uintptr_t)0x1234u, &sid) == 0);
+    ASSERT_TRUE(sid > 0 && sid < MAX_TASKS);
+    void *ret = NULL;
+    ASSERT_TRUE(sched_task_join(sid, &ret) == 0);
+    ASSERT_TRUE((uintptr_t)ret == 0x5678u);
+    ASSERT_TRUE(static_tcb.state == TASK_UNUSED);
+
+    /* Reuse same static TCB/stack for detached static task */
+    static_det_done = 0;
+    ASSERT_TRUE(sched_task_create_static(&static_tcb, static_stack, sizeof(static_stack),
+                                         8, 1, static_det_worker,
+                                         (void *)(uintptr_t)0xCAFEu, &sid) == 0);
+    ASSERT_TRUE(sched_task_join(sid, NULL) == EINVAL);
+    while (!static_det_done) {
+        sched_sleep_ticks(1);
+    }
+    sched_sleep_ticks(1);
+    ASSERT_TRUE(static_tcb.state == TASK_UNUSED);
+
+    /* Detach joinable static task while running */
+    static int sleep_yes = 1;
+    static_detach_done = 0;
+    ASSERT_TRUE(sched_task_create_static(&static_tcb, static_stack, sizeof(static_stack),
+                                         15, 0, static_detach_worker, &sleep_yes, &sid) == 0);
+    ASSERT_TRUE(sched_task_detach(sid) == 0);
+    while (!static_detach_done) {
+        sched_sleep_ticks(1);
+    }
+    sched_sleep_ticks(1);
+    ASSERT_TRUE(static_tcb.state == TASK_UNUSED);
+
+    /* Detach joinable static task after it has exited (TASK_DEAD -> TASK_UNUSED) */
+    static int sleep_no = 0;
+    static_detach_done = 0;
+    ASSERT_TRUE(sched_task_create_static(&static_tcb, static_stack, sizeof(static_stack),
+                                         6, 0, static_detach_worker, &sleep_no, &sid) == 0);
+    ASSERT_TRUE(static_detach_done == 1);
+    ASSERT_TRUE(static_tcb.state == TASK_DEAD);
+    ASSERT_TRUE(sched_task_detach(sid) == 0);
+    ASSERT_TRUE(static_tcb.state == TASK_UNUSED);
+
+    return NULL;
+}
+
 int main(void)
 {
     test_accel_primitives();
@@ -156,17 +252,22 @@ int main(void)
     sched_init();
     pthread_t t1 = 0;
     pthread_t t2 = 0;
+    pthread_t t3 = 0;
     pthread_attr_t attr;
     pthread_attr_init(&attr);
     pthread_attr_setpriority(&attr, 12);
 
     ASSERT_TRUE(pthread_create(&t1, &attr, priority_test_driver, NULL) == 0);
     ASSERT_TRUE(pthread_create(&t2, &attr, sync_test_driver, NULL) == 0);
+    ASSERT_TRUE(pthread_create(&t3, &attr, static_task_test_driver, NULL) == 0);
     sched_start();
 
     ASSERT_TRUE(pthread_join(t1, NULL) == 0);
     ASSERT_TRUE(pthread_join(t2, NULL) == 0);
+    ASSERT_TRUE(pthread_join(t3, NULL) == 0);
 
+    printf("sizeof(task_t)=%zu sizeof(pthread_mutex_t)=%zu sizeof(pthread_cond_t)=%zu\n",
+           sizeof(task_t), sizeof(pthread_mutex_t), sizeof(pthread_cond_t));
     printf("ALL KERNEL TESTS PASSED\n");
     return 0;
 }

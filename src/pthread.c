@@ -82,7 +82,13 @@ _Noreturn void pthread_exit(void *retval)
 
 int pthread_join(pthread_t thread, void **retval)
 {
+#if ENABLE_TASK_JOIN
     return sched_task_join(thread, retval);
+#else
+    (void)thread;
+    (void)retval;
+    return ENOSYS;
+#endif
 }
 
 int pthread_detach(pthread_t thread)
@@ -102,15 +108,34 @@ int pthread_yield(void)
     return 0;
 }
 
+static int mutex_release_locked(pthread_mutex_t *mutex, task_t *self)
+{
+    uint8_t self_id = self ? self->id : TASK_NONE;
+    if (!mutex->locked || mutex->owner != self_id) {
+        return EPERM;
+    }
+
+#if MUTEX_PRIORITY_INHERIT
+    if (self && self->priority != self->base_priority) {
+        sched_set_priority(self, self->base_priority);
+    }
+#endif
+
+    mutex->locked = 0u;
+    mutex->owner  = TASK_NONE;
+    sched_wait_wake_one(&mutex->wait_head, &mutex->wait_tail);
+    return 0;
+}
+
 int pthread_mutex_init(pthread_mutex_t *restrict mutex,
                        const pthread_mutexattr_t *restrict attr)
 {
     if (!mutex) {
         return EINVAL;
     }
-    mutex->owner     = NULL;
-    mutex->wait_head = NULL;
-    mutex->wait_tail = NULL;
+    mutex->owner     = TASK_NONE;
+    mutex->wait_head = TASK_NONE;
+    mutex->wait_tail = TASK_NONE;
     mutex->locked    = 0u;
     mutex->type      = attr ? attr->type : 0u;
     return 0;
@@ -134,18 +159,17 @@ int pthread_mutex_lock(pthread_mutex_t *mutex)
     task_t *self = sched_current();
     while (mutex->locked) {
 #if MUTEX_PRIORITY_INHERIT
-        task_t *owner = (task_t *)mutex->owner;
+        task_t *owner = sched_task(mutex->owner);
         if (owner && self && self->priority < owner->priority) {
             sched_set_priority(owner, self->priority);
         }
 #endif
-        sched_wait_enqueue((task_t **)&mutex->wait_head,
-                           (task_t **)&mutex->wait_tail, key);
+        sched_wait_enqueue(&mutex->wait_head, &mutex->wait_tail, key);
         key = arch_irq_lock();
     }
 
     mutex->locked = 1u;
-    mutex->owner  = self;
+    mutex->owner  = self ? self->id : TASK_NONE;
     arch_irq_unlock(key);
     return 0;
 }
@@ -160,8 +184,9 @@ int pthread_mutex_trylock(pthread_mutex_t *mutex)
         arch_irq_unlock(key);
         return EBUSY;
     }
+    task_t *self = sched_current();
     mutex->locked = 1u;
-    mutex->owner  = sched_current();
+    mutex->owner  = self ? self->id : TASK_NONE;
     arch_irq_unlock(key);
     return 0;
 }
@@ -172,26 +197,12 @@ int pthread_mutex_unlock(pthread_mutex_t *mutex)
         return EINVAL;
     }
     uint32_t key = arch_irq_lock();
-    task_t *self = sched_current();
-    if (!mutex->locked || mutex->owner != self) {
-        arch_irq_unlock(key);
-        return EPERM;
-    }
-
-#if MUTEX_PRIORITY_INHERIT
-    if (self && self->priority != self->base_priority) {
-        sched_set_priority(self, self->base_priority);
-    }
-#endif
-
-    mutex->locked = 0u;
-    mutex->owner  = NULL;
-    sched_wait_wake_one((task_t **)&mutex->wait_head,
-                        (task_t **)&mutex->wait_tail);
+    int rc = mutex_release_locked(mutex, sched_current());
     arch_irq_unlock(key);
-    return 0;
+    return rc;
 }
 
+#if ENABLE_CONDVAR
 int pthread_cond_init(pthread_cond_t *restrict cond,
                       const pthread_condattr_t *restrict attr)
 {
@@ -199,8 +210,8 @@ int pthread_cond_init(pthread_cond_t *restrict cond,
     if (!cond) {
         return EINVAL;
     }
-    cond->wait_head = NULL;
-    cond->wait_tail = NULL;
+    cond->wait_head = TASK_NONE;
+    cond->wait_tail = TASK_NONE;
     return 0;
 }
 
@@ -209,7 +220,7 @@ int pthread_cond_destroy(pthread_cond_t *cond)
     if (!cond) {
         return EINVAL;
     }
-    return cond->wait_head ? EBUSY : 0;
+    return (cond->wait_head != TASK_NONE) ? EBUSY : 0;
 }
 
 int pthread_cond_wait(pthread_cond_t *restrict cond,
@@ -219,24 +230,13 @@ int pthread_cond_wait(pthread_cond_t *restrict cond,
         return EINVAL;
     }
     uint32_t key = arch_irq_lock();
-    task_t *self = sched_current();
-    if (!mutex->locked || mutex->owner != self) {
+    int rc = mutex_release_locked(mutex, sched_current());
+    if (rc != 0) {
         arch_irq_unlock(key);
-        return EPERM;
+        return rc;
     }
 
-#if MUTEX_PRIORITY_INHERIT
-    if (self && self->priority != self->base_priority) {
-        sched_set_priority(self, self->base_priority);
-    }
-#endif
-    mutex->locked = 0u;
-    mutex->owner  = NULL;
-    sched_wait_wake_one((task_t **)&mutex->wait_head,
-                        (task_t **)&mutex->wait_tail);
-
-    sched_wait_enqueue((task_t **)&cond->wait_head,
-                       (task_t **)&cond->wait_tail, key);
+    sched_wait_enqueue(&cond->wait_head, &cond->wait_tail, key);
     return pthread_mutex_lock(mutex);
 }
 
@@ -246,8 +246,7 @@ int pthread_cond_signal(pthread_cond_t *cond)
         return EINVAL;
     }
     uint32_t key = arch_irq_lock();
-    sched_wait_wake_one((task_t **)&cond->wait_head,
-                        (task_t **)&cond->wait_tail);
+    sched_wait_wake_one(&cond->wait_head, &cond->wait_tail);
     arch_irq_unlock(key);
     return 0;
 }
@@ -258,8 +257,8 @@ int pthread_cond_broadcast(pthread_cond_t *cond)
         return EINVAL;
     }
     uint32_t key = arch_irq_lock();
-    sched_wait_wake_all((task_t **)&cond->wait_head,
-                        (task_t **)&cond->wait_tail);
+    sched_wait_wake_all(&cond->wait_head, &cond->wait_tail);
     arch_irq_unlock(key);
     return 0;
 }
+#endif

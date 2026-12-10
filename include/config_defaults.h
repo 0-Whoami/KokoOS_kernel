@@ -23,6 +23,10 @@
 #define MAX_TASKS 16
 #endif
 
+#ifndef MAX_DYNAMIC_TASKS
+#define MAX_DYNAMIC_TASKS 8
+#endif
+
 #ifndef MAX_PRIORITIES
 #define MAX_PRIORITIES 32
 #endif
@@ -33,6 +37,14 @@
 
 #ifndef DEFAULT_STACK_SIZE
 #define DEFAULT_STACK_SIZE 2048
+#endif
+
+#ifndef IDLE_STACK_SIZE
+#if TARGET_HOST
+#define IDLE_STACK_SIZE 8192
+#else
+#define IDLE_STACK_SIZE 512
+#endif
 #endif
 
 #ifndef SCHED_ROUND_ROBIN
@@ -55,6 +67,22 @@
 #define ENABLE_EVENTS 1
 #endif
 
+#ifndef ENABLE_PRINTF_64
+#define ENABLE_PRINTF_64 0
+#endif
+
+#ifndef ENABLE_TASK_JOIN
+#define ENABLE_TASK_JOIN 1
+#endif
+
+#ifndef ENABLE_TASK_ERRNO
+#define ENABLE_TASK_ERRNO 1
+#endif
+
+#ifndef ENABLE_CONDVAR
+#define ENABLE_CONDVAR 1
+#endif
+
 #ifndef HAS_FPU
 #define HAS_FPU 0
 #endif
@@ -73,8 +101,12 @@
 
 _Static_assert(MAX_PRIORITIES >= 2 && MAX_PRIORITIES <= 32,
                "MAX_PRIORITIES must be in [2, 32] for 32-bit bitmap");
-_Static_assert(MAX_TASKS >= 2, "MAX_TASKS must allow idle + 1 task");
+_Static_assert(MAX_TASKS >= 2 && MAX_TASKS <= 254,
+               "MAX_TASKS must be in [2, 254] (0xFF is TASK_NONE sentinel)");
+_Static_assert(MAX_DYNAMIC_TASKS >= 0 && MAX_DYNAMIC_TASKS < MAX_TASKS,
+               "MAX_DYNAMIC_TASKS must be in [0, MAX_TASKS - 1]");
 _Static_assert(TICK_HZ >= 1, "TICK_HZ must be positive");
 _Static_assert(DEFAULT_STACK_SIZE >= 512, "Stack too small");
+_Static_assert(IDLE_STACK_SIZE >= 256, "Idle stack too small");
 
 #endif /* CONFIG_DEFAULTS_H */

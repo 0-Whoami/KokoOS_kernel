@@ -14,11 +14,11 @@ typedef struct {
 } pthread_attr_t;
 
 typedef struct {
-    void    *owner;
-    void    *wait_head;
-    void    *wait_tail;
-    uint8_t  locked;
-    uint8_t  type;
+    uint8_t owner;
+    uint8_t wait_head;
+    uint8_t wait_tail;
+    uint8_t locked;
+    uint8_t type;
 } pthread_mutex_t;
 
 typedef struct {
@@ -26,8 +26,8 @@ typedef struct {
 } pthread_mutexattr_t;
 
 typedef struct {
-    void *wait_head;
-    void *wait_tail;
+    uint8_t wait_head;
+    uint8_t wait_tail;
 } pthread_cond_t;
 
 typedef struct {
@@ -37,8 +37,8 @@ typedef struct {
 #define PTHREAD_CREATE_JOINABLE 0
 #define PTHREAD_CREATE_DETACHED 1
 
-#define PTHREAD_MUTEX_INITIALIZER { 0 }
-#define PTHREAD_COND_INITIALIZER  { 0 }
+#define PTHREAD_MUTEX_INITIALIZER { 0xFFu, 0xFFu, 0xFFu, 0u, 0u }
+#define PTHREAD_COND_INITIALIZER  { 0xFFu, 0xFFu }
 
 /** Initializes thread attributes with default stack size and priority. */
 int pthread_attr_init(pthread_attr_t *attr);

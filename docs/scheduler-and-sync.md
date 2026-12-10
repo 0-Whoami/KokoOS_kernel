@@ -2,35 +2,102 @@
 
 This document specifies the task scheduler (`include/sched.h`, `src/sched.c`) and POSIX synchronization layer (`include/pthread.h`, `src/pthread.c`).
 
+### Mental Model
+
+Every task, wait queue, and synchronization primitive communicates through **1-byte slot indices** (`uint8_t`, `TASK_NONE = 0xFFu`) into `task_slots[MAX_TASKS]`. Because queue links, mutex ownership, condvar wait queues, and joiners use `uint8_t` indices rather than pointers, `task_t` stays compact (40 bytes on 64-bit host with all features enabled), `pthread_mutex_t` is 5 bytes, and `pthread_cond_t` is 2 bytes—while still supporting O(1) scheduling and priority inheritance.
+
 ---
 
-## 1. O(1) Priority Bitmap Scheduler (`src/sched.c`)
+## 1. Compact `task_t` & O(1) Priority Bitmap Scheduler (`include/sched.h`, `src/sched.c`)
 
-- **Priority range**: `0` is the **highest** priority; `MAX_PRIORITIES - 1` is reserved for the idle task (slot `0`).
+- **Priority range**: `0` is the **highest** priority; `MAX_PRIORITIES - 1` (`IDLE_PRIORITY`) is reserved for the idle task (slot `0`).
 - **Ready bitmap**: `ready_mask` is a 32-bit word where bit `p` indicates at least one `TASK_READY` task at priority `p`. `arch_count_trailing_zeros32(ready_mask)` finds the highest-priority non-empty queue in a single instruction (`rbit`/`clz` on ARMv7E-M, `tzcnt`/`bsf` on x86_64).
-- **Task states (`task_state_t`)**: `TASK_UNUSED`, `TASK_READY`, `TASK_RUNNING`, `TASK_BLOCKED`, `TASK_SLEEPING`, `TASK_DEAD`.
+- **Task states (`task_state_t`)**: `TASK_UNUSED` (`0`), `TASK_READY`, `TASK_RUNNING`, `TASK_BLOCKED`, `TASK_SLEEPING`, `TASK_DEAD`.
+- **Internal flags (`uint8_t flags`)**: `TASK_FLAG_DETACHED` (`0x01u`), `TASK_FLAG_STATIC` (`0x02u`).
 - **Round-robin (`SCHED_ROUND_ROBIN=1`)**: The currently running task is dequeued from its ready list; on yield or tick preemption, it is appended to the tail of its priority queue.
-- **Tickless sleep**: Sleeping tasks sit in a sorted delta list (`sleep_head`). When the idle task runs, it computes `wait_ticks` until the next wake deadline and passes it to `arch_idle_sleep(wait_ticks)`.
+- **Tickless sleep**: Sleeping tasks sit in a doubly-linked sorted list (`sleep_head` using `uint8_t` `next`/`prev` indices). When the idle task runs, it computes `wait_ticks` until the next wake deadline and passes it to `arch_idle_sleep(wait_ticks)`.
+
+### `task_t` Layout (`include/sched.h`)
+
+`stack_base` and `stack_bytes` are not stored in `task_t` (only needed once during `arch_stack_init()`), and `arg` shares storage with `exit_value` via a union when `ENABLE_TASK_JOIN=1`:
+
+```c
+#define TASK_NONE 0xFFu
+
+typedef struct task {
+    uint32_t     *stack_ptr;
+    void       *(*entry)(void *);
+#if ENABLE_TASK_JOIN
+    union {
+        void     *arg;
+        void     *exit_value;
+    };
+#else
+    void         *arg;
+#endif
+    uint32_t      wake_tick;
+#if ENABLE_TASK_ERRNO
+    int           task_errno;
+#endif
+    uint8_t       id;
+    uint8_t       priority;
+#if MUTEX_PRIORITY_INHERIT
+    uint8_t       base_priority;
+#endif
+    uint8_t       state;
+    uint8_t       flags;
+    uint8_t       next;
+    uint8_t       prev;
+#if ENABLE_TASK_JOIN
+    uint8_t       joiner;
+#endif
+} task_t;
+```
 
 ### Core Scheduler API (`include/sched.h`)
 
-| Function | Behavior |
-|----------|----------|
-| `sched_init()` | Initializes `tasks[MAX_TASKS]` and creates the idle task at slot `0`. |
-| `sched_start()` | Starts the highest-priority ready task (returns on host once all user tasks exit). |
-| `sched_task_create(...)` | Allocates a `task_t` slot, initializes its stack via `arch_stack_init()`, and readies it. Returns `0` or positive `errno`. |
-| `sched_task_exit(val)` | Marks the calling task `TASK_DEAD` (or reclaims immediately if detached) and wakes any joiner. |
-| `sched_task_join(id, out)` / `sched_task_detach(id)` | Joins or detaches task `id`. |
-| `sched_yield()` / `sched_sleep_ticks(ticks)` | Yields CPU or sleeps for at least `ticks` OS ticks. |
-| `sched_wait_enqueue(head, tail, key)` | Blocks current task on a wait queue (caller must hold `arch_irq_lock()`). |
-| `sched_wait_wake_one(head, tail)` / `sched_wait_wake_all(head, tail)` | Wakes one or all tasks from a wait queue. |
-| `sched_set_priority(task, prio)` | Adjusts task priority (used for mutex priority inheritance). |
+| Function | Signature / Behavior |
+|----------|----------------------|
+| `sched_init()` | `void sched_init(void)` — Clears `task_slots[MAX_TASKS]`, `dyn_tasks[]` (if `MAX_DYNAMIC_TASKS > 0`), and creates `idle_task` at slot `0` with `idle_stack[IDLE_STACK_SIZE]`. |
+| `sched_start()` | `void sched_start(void)` — Starts the highest-priority ready task (returns on host once all user tasks exit). |
+| `sched_task_create_static(...)` | `int sched_task_create_static(task_t *tcb, void *stack_addr, size_t stack_bytes, uint8_t priority, uint8_t detached, void *(*entry)(void *), void *arg, uint16_t *out_id)` — Validates `tcb`, `stack_addr`, `stack_bytes >= 512`, `entry`, `priority < MAX_PRIORITIES - 1` (`EINVAL`), allocates a slot in `task_slots[]` (`EAGAIN` if full), sets `TASK_FLAG_STATIC`, initializes stack, and readies task. |
+| `sched_task_create(...)` | `int sched_task_create(uint16_t *out_id, void *stack_addr, size_t stack_bytes, uint8_t priority, uint8_t detached, void *(*entry)(void *), void *arg)` — Allocates from `dyn_tasks[MAX_DYNAMIC_TASKS]` (and `default_stacks[dyn_idx]` if `stack_addr == NULL`). Returns `EAGAIN` immediately when `MAX_DYNAMIC_TASKS == 0`. |
+| `sched_task(id)` | `task_t *sched_task(uint8_t id)` — Returns `task_slots[id]` if `id < MAX_TASKS`, else `NULL`. |
+| `sched_current()` | `task_t *sched_current(void)` — Returns calling task pointer, or `NULL` before `sched_start()`. |
+| `sched_task_exit(val)` | `_Noreturn void sched_task_exit(void *exit_value)` — Reclaims slot immediately if `TASK_FLAG_DETACHED` (or `ENABLE_TASK_JOIN=0`), else stores `exit_value`, marks `TASK_DEAD`, and wakes `joiner`. |
+| `sched_task_join(id, out)` | `int sched_task_join(uint16_t id, void **out_value)` — Joins non-detached task `id` and frees its slot (returns `ENOSYS` when `ENABLE_TASK_JOIN=0`, `EINVAL` on invalid/detached/duplicate join). |
+| `sched_task_detach(id)` | `int sched_task_detach(uint16_t id)` — Marks task `id` detached (or reclaims slot immediately if already `TASK_DEAD` and `ENABLE_TASK_JOIN=1`). |
+| `sched_yield()` / `sched_sleep_ticks(ticks)` | Yields CPU or inserts task into sorted `sleep_head` delta list (`ticks == 0` yields). |
+| `sched_wait_enqueue(head, tail, key)` | `void sched_wait_enqueue(uint8_t *head, uint8_t *tail, uint32_t irq_key)` — Blocks current task on a `uint8_t`-indexed wait queue and releases `irq_key` (caller must hold `arch_irq_lock()`). |
+| `sched_wait_wake_one` / `sched_wait_wake_all` | `int sched_wait_wake_one(uint8_t *head, uint8_t *tail)` / `int sched_wait_wake_all(uint8_t *head, uint8_t *tail)` — Wakes one or all waiting tasks and reschedules if a higher-priority task becomes ready. |
+| `sched_set_priority(task, prio)` | `void sched_set_priority(task_t *task, uint8_t priority)` — Adjusts task priority (used for mutex priority inheritance). |
 
 ---
 
-## 2. POSIX Threads, Mutexes & Condvars (`include/pthread.h`, `src/pthread.c`)
+## 2. Compact POSIX Threads, Mutexes & Condvars (`include/pthread.h`, `src/pthread.c`)
 
-- **`pthread_t`** is a `uint16_t` index into `tasks[MAX_TASKS]`. All `pthread_*` functions return `0` on success or a **positive** `errno` code (`EINVAL`, `ENOMEM`, `EBUSY`, `EPERM`, `EAGAIN`, `ETIMEDOUT`).
-- **Mutexes**: `pthread_mutex_lock`, `pthread_mutex_trylock`, `pthread_mutex_unlock`. When `MUTEX_PRIORITY_INHERIT=1`, a lower-priority owner temporarily inherits the priority of higher-priority waiters until unlock.
-- **Condition variables**: `pthread_cond_wait` atomically unlocks `mutex`, blocks on the condvar wait queue, and re-acquires `mutex` before returning.
-- **Per-task `errno` (`include/errno.h`)**: `errno` resolves to `(*errno_location())`, backed by `task_t.task_errno`.
+- **`pthread_t`**: `uint16_t` holding the `task_slots[]` slot index (`1..MAX_TASKS-1` for user tasks). All `pthread_*` functions return `0` on success or a **positive** `errno` code (`EINVAL`, `EBUSY`, `EPERM`, `EAGAIN`, `ENOSYS`).
+- **Compact `pthread_mutex_t` (5 bytes)**:
+  ```c
+  typedef struct {
+      uint8_t owner;
+      uint8_t wait_head;
+      uint8_t wait_tail;
+      uint8_t locked;
+      uint8_t type;
+  } pthread_mutex_t;
+
+  #define PTHREAD_MUTEX_INITIALIZER { 0xFFu, 0xFFu, 0xFFu, 0u, 0u }
+  ```
+  When `MUTEX_PRIORITY_INHERIT=1`, `pthread_mutex_lock()` temporarily boosts a lower-priority owner to the waiter's priority and `pthread_mutex_unlock()` restores `base_priority`.
+- **Compact `pthread_cond_t` (2 bytes, gated by `ENABLE_CONDVAR=1`)**:
+  ```c
+  typedef struct {
+      uint8_t wait_head;
+      uint8_t wait_tail;
+  } pthread_cond_t;
+
+  #define PTHREAD_COND_INITIALIZER { 0xFFu, 0xFFu }
+  ```
+  `pthread_cond_wait()` atomically unlocks `mutex`, blocks on the condvar wait queue, and re-acquires `mutex` before returning.
+- **Per-task `errno` (`include/errno.h`)**: `errno` expands to `(*errno_location())`, pointing to `current_task->task_errno` when `ENABLE_TASK_ERRNO=1` (or `&boot_errno` before `sched_start()` / when `ENABLE_TASK_ERRNO=0`).

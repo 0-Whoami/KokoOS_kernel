@@ -2,6 +2,13 @@
 
 `KokoOS_kernel` is an independent RTOS microkernel designed to run standalone (verified by `tests/test_kernel.c`) or embedded as a Git submodule inside KokoOS.
 
+### Mental Model: Zero-Unused-Overhead Static Sizing
+
+The kernel eliminates heap allocation and unused RAM at compile time:
+- **Index-based linkage (`uint8_t`, `TASK_NONE = 0xFFu`)**: Ready queues, sleep lists, mutex/condvar wait queues, and `joiner` links store 1-byte slot indices into `task_slots[MAX_TASKS]` instead of 32-bit or 64-bit pointers.
+- **Static-first tasks + opt-in dynamic pool**: Static tasks (`sched_task_create_static()`) supply their own `task_t` and stack (e.g., from ELF `.bss.app_tcbs` / `.bss.app_stacks`). Setting `MAX_DYNAMIC_TASKS=0` compiles out `dyn_tasks[]` and `default_stacks[][]` completely (`0` bytes in `.bss`).
+- **Feature-gated fields & code**: `ENABLE_TASK_JOIN=0`, `ENABLE_TASK_ERRNO=0`, `ENABLE_CONDVAR=0`, and `MUTEX_PRIORITY_INHERIT=0` strip the corresponding fields from `task_t` and compile out unused functions.
+
 ---
 
 ## 1. Independence Guarantee
@@ -12,16 +19,40 @@
 
 ---
 
-## 2. Static Pools & `config_defaults.h` Invariants
+## 2. Static Pools, Feature Flags & `config_defaults.h` Invariants
 
-All kernel state is statically allocated at compile time:
+### Kernel `.bss` Pools (`src/sched.c`)
+
+| Pool / Object | Condition | Purpose |
+|---------------|-----------|---------|
+| `task_slots[MAX_TASKS]` | Always | Pointer table mapping `uint8_t` slot ID (`0..MAX_TASKS-1`) to `task_t *` (`0` = idle) |
+| `idle_task` + `idle_stack[IDLE_STACK_SIZE]` | Always | Dedicated idle task TCB and 16-byte aligned stack |
+| `dyn_tasks[MAX_DYNAMIC_TASKS]` | `MAX_DYNAMIC_TASKS > 0` | Pool for `sched_task_create()` / `pthread_create()` (`0` B when `0`) |
+| `default_stacks[MAX_DYNAMIC_TASKS][DEFAULT_STACK_SIZE]` | `MAX_DYNAMIC_TASKS > 0` | Default stacks when `stack_addr == NULL` (`0` B when `0`) |
+
+### Compile-Time Feature Flags (`include/config_defaults.h`)
+
+| Flag | Fallback | Effect When `0` |
+|------|----------|-----------------|
+| `MAX_DYNAMIC_TASKS` | `8` | Omits `dyn_tasks[]` and `default_stacks[][]`; `sched_task_create()` returns `EAGAIN` |
+| `IDLE_STACK_SIZE` | `8192` (`TARGET_HOST`) / `512` | Sizes `idle_stack` independently of `DEFAULT_STACK_SIZE` |
+| `SCHED_ROUND_ROBIN` | `1` | Disables same-priority tick rotation |
+| `MUTEX_PRIORITY_INHERIT` | `1` | Omits `base_priority` from `task_t` and priority boost/restore logic |
+| `ENABLE_SLEEP_HOOKS` | `1` | Omits `sched_on_sleep_enter()` / `sched_on_sleep_exit()` calls in idle loop |
+| `ENABLE_TASK_JOIN` | `1` | Omits `exit_value` union and `joiner` from `task_t`; `sched_task_join()` / `pthread_join()` return `ENOSYS` |
+| `ENABLE_TASK_ERRNO` | `1` | Omits `task_errno` from `task_t`; `errno_location()` returns `&boot_errno` |
+| `ENABLE_CONDVAR` | `1` | Omits `pthread_cond_init/destroy/wait/signal/broadcast` implementations |
+
+### `_Static_assert` Invariants (`include/config_defaults.h`)
 
 | Invariant | `_Static_assert` Rule |
 |-----------|-----------------------|
 | Priority levels | `MAX_PRIORITIES >= 2 && MAX_PRIORITIES <= 32` |
-| Task slots | `MAX_TASKS >= 2` (slot `0` is reserved for the idle task) |
+| Task slots | `MAX_TASKS >= 2 && MAX_TASKS <= 254` (`0xFF` is `TASK_NONE` sentinel) |
+| Dynamic pool | `MAX_DYNAMIC_TASKS >= 0 && MAX_DYNAMIC_TASKS < MAX_TASKS` |
 | Tick rate | `TICK_HZ >= 1` |
-| Stack size | `DEFAULT_STACK_SIZE >= 512` |
+| Default stack size | `DEFAULT_STACK_SIZE >= 512` |
+| Idle stack size | `IDLE_STACK_SIZE >= 256` |
 
 ---
 
