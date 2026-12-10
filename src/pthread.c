@@ -116,12 +116,13 @@ int pthread_yield(void)
 
 /**
  * @brief Releases a locked mutex, restores inherited priority if boosted, and wakes one waiter.
- * @param mutex Mutex to release.
- * @param self  Currently executing task TCB (from sched_current()).
+ * @param mutex         Mutex to release.
+ * @param self          Currently executing task TCB (from sched_current()).
+ * @param allow_resched Non-zero to reschedule immediately on higher-priority wakeup; `0` to defer.
  * @return 0 on success, or EPERM if @p mutex is unlocked or owned by another task.
  * @pre Caller holds arch_irq_lock().
  */
-static int mutex_release_locked(pthread_mutex_t *mutex, task_t *self)
+static int mutex_release_locked(pthread_mutex_t *mutex, task_t *self, int allow_resched)
 {
     uint8_t self_id = self ? self->id : TASK_NONE;
     if (!mutex->locked || mutex->owner != self_id) {
@@ -136,7 +137,11 @@ static int mutex_release_locked(pthread_mutex_t *mutex, task_t *self)
 
     mutex->locked = 0u;
     mutex->owner  = TASK_NONE;
-    sched_wait_wake_one(&mutex->wait_head, &mutex->wait_tail);
+    if (allow_resched) {
+        sched_wait_wake_one(&mutex->wait_head, &mutex->wait_tail);
+    } else {
+        sched_wait_wake_one_nosched(&mutex->wait_head, &mutex->wait_tail);
+    }
     return 0;
 }
 
@@ -212,7 +217,7 @@ int pthread_mutex_unlock(pthread_mutex_t *mutex)
         return EINVAL;
     }
     uint32_t key = arch_irq_lock();
-    int rc = mutex_release_locked(mutex, sched_current());
+    int rc = mutex_release_locked(mutex, sched_current(), 1);
     arch_irq_unlock(key);
     return rc;
 }
@@ -244,9 +249,9 @@ int pthread_cond_wait(pthread_cond_t *restrict cond,
     if (!cond || !mutex) {
         return EINVAL;
     }
-    /* Release mutex and enqueue on cond under a single IRQ lock to avoid lost wakeups. */
+    /* Release mutex without rescheduling first so we enqueue on cond before switching. */
     uint32_t key = arch_irq_lock();
-    int rc = mutex_release_locked(mutex, sched_current());
+    int rc = mutex_release_locked(mutex, sched_current(), 0);
     if (rc != 0) {
         arch_irq_unlock(key);
         return rc;

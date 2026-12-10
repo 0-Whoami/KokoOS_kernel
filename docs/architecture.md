@@ -37,9 +37,10 @@ The kernel eliminates heap allocation and unused RAM at compile time:
 | `MAX_DYNAMIC_TASKS` | `8` | Omits `dyn_tasks[]` and `default_stacks[][]`; `sched_task_create()` returns `EAGAIN` |
 | `IDLE_STACK_SIZE` | `8192` (`TARGET_HOST`) / `512` | Sizes `idle_stack` independently of `DEFAULT_STACK_SIZE` |
 | `SCHED_ROUND_ROBIN` | `1` | Disables same-priority tick rotation |
+| `SCHED_RR_TICKS` | `1` | Number of ticks per equal-priority slice (`1` rotates every tick) |
 | `MUTEX_PRIORITY_INHERIT` | `1` | Omits `base_priority` from `task_t` and priority boost/restore logic |
 | `ENABLE_SLEEP_HOOKS` | `1` | Omits `sched_on_sleep_enter()` / `sched_on_sleep_exit()` calls in idle loop |
-| `ENABLE_TASK_JOIN` | `1` | Omits `exit_value` union and `joiner` from `task_t`; `sched_task_join()` / `pthread_join()` return `ENOSYS` |
+| `ENABLE_TASK_JOIN` | `1` | Omits `exit_value` and `joiner` from `task_t`; `sched_task_join()` / `pthread_join()` return `ENOSYS` |
 | `ENABLE_TASK_ERRNO` | `1` | Omits `task_errno` from `task_t`; `errno_location()` returns `&boot_errno` |
 | `ENABLE_CONDVAR` | `1` | Omits `pthread_cond_init/destroy/wait/signal/broadcast` implementations |
 | `ENABLE_STACK_GUARD` | `0` | Omits `stack_base` (unless `HAS_MPU=1`), `0xA5A55A5Au` stack canary writes/checks, and `sched_on_stack_overflow()` |
@@ -54,6 +55,7 @@ The kernel eliminates heap allocation and unused RAM at compile time:
 | Task slots | `MAX_TASKS >= 2 && MAX_TASKS <= 254` (`0xFF` is `TASK_NONE` sentinel) |
 | Dynamic pool | `MAX_DYNAMIC_TASKS >= 0 && MAX_DYNAMIC_TASKS < MAX_TASKS` |
 | Tick rate | `TICK_HZ >= 1` |
+| Round-robin slice | `SCHED_RR_TICKS >= 1` |
 | Default stack size | `DEFAULT_STACK_SIZE >= 512` |
 | Idle stack size | `IDLE_STACK_SIZE >= 256` |
 | MPU host guard | `!(HAS_MPU && TARGET_HOST)` |
@@ -67,7 +69,7 @@ Hardware acceleration resolves **strictly at compile time** via `#if`:
 
 | Primitive | Signature | Hardware Flag | Fallback When `0` |
 |-----------|-----------|---------------|-------------------|
-| `accel_crc32` | `uint32_t accel_crc32(uint32_t seed, const void *data, size_t bytes)` | `HAS_CRC=1` -> `arch_accel_crc32()` | Inline software CRC-32 (`0xEDB88320u`) |
+| `accel_crc32` | `uint32_t accel_crc32(uint32_t seed, const void *data, size_t bytes)` | `HAS_CRC=1` -> `arch_accel_crc32()` | Inline software CRC-32 (`0xEDB88320u`; 64-byte nibble LUT when `CRC32_FAST=1`) |
 | `accel_copy` | `void accel_copy(void *dst, const void *src, size_t bytes)` | `HAS_DMA=1` -> `arch_accel_copy()` | `__builtin_memcpy` |
 | `accel_dot_i16` | `int32_t accel_dot_i16(const int16_t *a, const int16_t *b, size_t count)` | `HAS_DSP=1 && TARGET_ARMV7EM=1` -> ARM `smlad` | Scalar `int32_t` multiply-accumulate |
 

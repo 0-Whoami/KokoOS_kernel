@@ -33,15 +33,8 @@ typedef struct task {
 #if ENABLE_STACK_GUARD || HAS_MPU
     void         *stack_base;    /**< Lowest address of the task stack buffer (for guard/MPU checks). */
 #endif
-    void       *(*entry)(void *); /**< Task entry function pointer. */
 #if ENABLE_TASK_JOIN
-    /** @brief Startup argument while active, or exit value after sched_task_exit(). */
-    union {
-        void     *arg;           /**< Opaque argument passed to `entry` at task start. */
-        void     *exit_value;    /**< Exit value stored for sched_task_join(). */
-    };
-#else
-    void         *arg;           /**< Opaque argument passed to `entry` at task start. */
+    void         *exit_value;    /**< Exit value stored for sched_task_join(). */
 #endif
     uint32_t      wake_tick;     /**< Target OS tick when a `TASK_SLEEPING` task wakes. */
 #if ENABLE_TASK_ERRNO
@@ -65,6 +58,8 @@ typedef struct task {
 extern task_t *sched_current_task;
 /** @brief Task TCB queued for deferred ARM PendSV context switch (`NULL` if none). Protected by arch_irq_lock(). */
 extern task_t *sched_pending_next_task;
+/** @brief Monotonic OS tick counter (in ticks at `TICK_HZ`, modulo 2^32). Protected by arch_irq_lock() / tick ISR. */
+extern volatile uint32_t sched_tick_count;
 
 #if ENABLE_STACK_GUARD
 /**
@@ -201,7 +196,7 @@ void sched_yield(void);
  * @brief Sleeps the calling task for at least `ticks` OS ticks.
  *
  * Inserts the task into the delta-ordered sleep list (`TASK_SLEEPING`) until
- * `tick_count + ticks` and reschedules. Calling with `ticks == 0` delegates to
+ * `sched_tick_count + ticks` and reschedules. Calling with `ticks == 0` delegates to
  * sched_yield().
  *
  * @param[in] ticks Minimum number of OS ticks to sleep (`0` yields immediately).
@@ -240,6 +235,20 @@ task_t *sched_task(uint8_t id);
  *      in task context after sched_start().
  */
 void sched_wait_enqueue(uint8_t *head, uint8_t *tail, uint32_t irq_key);
+
+/**
+ * @brief Wakes the first (FIFO) task waiting on `[head, tail]` without rescheduling.
+ *
+ * Moves the head task to `TASK_READY` and enqueues it without calling
+ * `sched_reschedule_locked()`, allowing the caller to enqueue itself on another
+ * wait list before yielding (e.g., `pthread_cond_wait()`).
+ *
+ * @param[in,out] head Pointer to wait queue head slot index.
+ * @param[in,out] tail Pointer to wait queue tail slot index.
+ * @return `1` if a task was woken with strictly higher priority (`<`) than `sched_current()`, `0` otherwise.
+ * @pre Caller MUST hold arch_irq_lock() (or execute inside an interrupt-masked ISR).
+ */
+int sched_wait_wake_one_nosched(uint8_t *head, uint8_t *tail);
 
 /**
  * @brief Wakes the first (FIFO) task waiting on `[head, tail]`.
@@ -283,7 +292,7 @@ void sched_set_priority(task_t *task, uint8_t priority);
 /**
  * @brief Advances the OS tick counter and wakes due sleeping tasks from an ISR.
  *
- * Increments `tick_count`, readies any sleeping tasks whose `wake_tick` has been
+ * Increments `sched_tick_count`, readies any sleeping tasks whose `wake_tick` has been
  * reached, and pends a reschedule if a higher-priority task is ready (or an
  * equal-priority task when `SCHED_ROUND_ROBIN` is non-zero).
  *

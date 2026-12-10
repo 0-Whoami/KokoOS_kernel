@@ -9,7 +9,7 @@ To support a new CPU architecture under `kernel/arch/<name>/`, implement the int
 | Function | Signature | Contract |
 |----------|-----------|----------|
 | `arch_init` | `void arch_init(void)` | Configure system tick timer (`TICK_HZ`), interrupt priorities, and (on ARM when `HAS_MPU=1`) enable `MEMFAULTENA` and `MPU_CTRL` (`PRIVDEFENA \| ENABLE`). |
-| `arch_stack_init` | `uint32_t *arch_stack_init(void *stack_base, size_t stack_bytes, void (*entry)(void *), void *arg, void (*on_exit)(void))` | Build an initial stack frame at the top of the stack returning into `entry(arg)` with link register set to `on_exit`. Return initial `stack_ptr`. |
+| `arch_stack_init` | `uint32_t *arch_stack_init(void *stack_base, size_t stack_bytes, void *(*entry)(void *), void *arg, void (*on_exit)(void *))` | Build an initial execution frame invoking `entry(arg)` and passing its return value to `on_exit`. Return initial `stack_ptr`. |
 | `arch_start_first_task` | `void arch_start_first_task(uint32_t *first_sp)` | Load `first_sp` and start executing the first task. |
 | `arch_switch_context` | `void arch_switch_context(uint32_t **from_sp, uint32_t *to_sp)` | Save outgoing context to `*from_sp` and switch to `to_sp` (or pend PendSV). |
 | `arch_yield` | `void arch_yield(void)` | Trigger a synchronous or deferred reschedule. |
@@ -27,6 +27,6 @@ To support a new CPU architecture under `kernel/arch/<name>/`, implement the int
 
 ## 2. Existing Backends & Stack Sizing
 
-- **`arch/host/arch.c`**: Linux host simulation using `<ucontext.h>` and monotonic clock syscalls (no hardware required; powers `make test` and `make run`), plus `0xA5A55A5Au` canary support above `host_frame_t` when `ENABLE_STACK_GUARD=1`.
-- **`arch/arm/armv7em/arch.c` + `context.S`**: Cortex-M4/M7 backend using SysTick, PendSV, `BASEPRI` (`KERNEL_IRQ_PRIO`) interrupt masking for zero-latency high-priority ISRs, conditional FPU register stacking (`#if HAS_FPU`), inline `PendSV_Handler` `sched_current_task` / `sched_pending_next_task` swap when `!(HAS_MPU || ENABLE_STACK_GUARD)` (calling `arch_prepare_next_task()` when enabled), `0xA5A55A5Au` stack canary checks (`ENABLE_STACK_GUARD=1`), and MPU region-7 32-byte No-Access stack guard (`HAS_MPU=1`, invoking `MemManage_Handler` on violation).
+- **`arch/host/arch.c`**: Linux host simulation using `<ucontext.h>` and vDSO `clock_gettime(CLOCK_MONOTONIC, ...)` (no hardware required; powers `make test` and `make run`), plus `0xA5A55A5Au` canary support above `host_frame_t` when `ENABLE_STACK_GUARD=1`.
+- **`arch/arm/armv7em/arch.c` + `arch_inline.h` + `context.S`**: Cortex-M4/M7 backend using SysTick (sharing `sched_tick_count`), PendSV, `static inline` `BASEPRI` (`KERNEL_IRQ_PRIO`) masking and `arch_yield()`/`arch_tick_now()` via `arch_inline.h`, conditional FPU register stacking (`#if HAS_FPU`), inline `PendSV_Handler` `sched_current_task` / `sched_pending_next_task` swap when `!(HAS_MPU || ENABLE_STACK_GUARD)` (calling `arch_prepare_next_task()` when enabled), `0xA5A55A5Au` stack canary checks (`ENABLE_STACK_GUARD=1`), and MPU region-7 32-byte No-Access stack guard (`HAS_MPU=1`, invoking `MemManage_Handler` on violation).
 - **Stack invariants**: User stacks must be at least `512` bytes (`DEFAULT_STACK_SIZE >= 512`), and the dedicated idle stack (`IDLE_STACK_SIZE >= 256`, default `8192` on `TARGET_HOST` for `<ucontext.h>` / signal frames, `512` on bare-metal) is allocated separately from `default_stacks[][]`. Both `idle_stack` and `default_stacks[][]` align to `STACK_ALIGN` (`32` bytes when `HAS_MPU=1`, else `16` bytes).

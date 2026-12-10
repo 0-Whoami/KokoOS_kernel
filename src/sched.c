@@ -53,11 +53,25 @@ task_t         *sched_current_task;
 /** @brief Task TCB queued for deferred PendSV context switch (NULL if none or on host). Protected by arch_irq_lock(). */
 task_t         *sched_pending_next_task;
 /** @brief Monotonic OS tick counter (in ticks at TICK_HZ, modulo 2^32). Protected by arch_irq_lock() / tick ISR. */
-static uint32_t tick_count;
+volatile uint32_t sched_tick_count;
 /** @brief Number of live user tasks (0..MAX_TASKS-1, excluding idle_task). Protected by arch_irq_lock(). */
 static uint16_t active_user_tasks;
 /** @brief Fallback errno storage used before sched_start() or when ENABLE_TASK_ERRNO == 0. */
 static int      boot_errno;
+
+#if MAX_TASKS <= 32
+/** @brief Bitmask of free user task slots (bits 1..MAX_TASKS-1; 1 = free). Protected by arch_irq_lock(). */
+static uint32_t free_slots_mask;
+#endif
+#if MAX_DYNAMIC_TASKS > 0 && MAX_DYNAMIC_TASKS <= 32
+/** @brief Bitmask of free dynamic TCBs in dyn_tasks[] (bits 0..MAX_DYNAMIC_TASKS-1; 1 = free). Protected by arch_irq_lock(). */
+static uint32_t free_dyn_mask;
+#endif
+#if SCHED_ROUND_ROBIN && SCHED_RR_TICKS > 1
+_Static_assert(SCHED_RR_TICKS <= 255, "SCHED_RR_TICKS must fit in uint8_t");
+/** @brief Remaining OS ticks in the current task's round-robin time slice. Protected by arch_irq_lock() / tick ISR. */
+static uint8_t  rr_ticks;
+#endif
 
 /**
  * @brief Checks whether modular 32-bit tick counter @p now has reached @p target.
@@ -174,15 +188,15 @@ static void sleep_wake_due(uint32_t now)
 }
 
 /**
- * @brief Synchronizes tick_count and wakes due sleepers on poll-driven host targets.
+ * @brief Synchronizes sched_tick_count and wakes due sleepers on poll-driven host targets.
  * @pre Caller holds arch_irq_lock().
- * @note No-op on interrupt-driven targets where sched_tick_isr() drives tick_count.
+ * @note No-op on interrupt-driven targets where sched_tick_isr() drives sched_tick_count.
  */
 static void sync_ticks(void)
 {
 #if TARGET_HOST
-    tick_count = arch_tick_now();
-    sleep_wake_due(tick_count);
+    sched_tick_count = arch_tick_now();
+    sleep_wake_due(sched_tick_count);
 #endif
 }
 
@@ -236,7 +250,9 @@ __attribute__((weak)) void sched_on_stack_overflow(task_t *task)
  */
 static void sched_reschedule_locked(void)
 {
-    sync_ticks();
+    if (sleep_head != TASK_NONE) {
+        sync_ticks();
+    }
 
     task_t *prev = sched_current_task;
     if (!prev) {
@@ -250,6 +266,16 @@ static void sched_reschedule_locked(void)
 #endif
 
     if (prev->state == TASK_RUNNING) {
+        if (ready_mask == 0u ||
+            arch_count_trailing_zeros32(ready_mask)
+#if SCHED_ROUND_ROBIN
+                >
+#else
+                >=
+#endif
+                prev->priority) {
+            return;
+        }
         prev->state = TASK_READY;
         ready_enqueue(prev);
     }
@@ -262,6 +288,9 @@ static void sched_reschedule_locked(void)
         return;
     }
 
+#if SCHED_ROUND_ROBIN && SCHED_RR_TICKS > 1
+    rr_ticks = SCHED_RR_TICKS;
+#endif
 #if TARGET_HOST
     sched_current_task = next;
     arch_switch_context(&prev->stack_ptr, next->stack_ptr);
@@ -310,11 +339,15 @@ static void *idle_entry(void *arg)
             continue;
         }
 
+#if TARGET_HOST
         uint32_t wait_ticks = 10u;
         if (sleep_head != TASK_NONE) {
-            int32_t diff = (int32_t)(task_slots[sleep_head]->wake_tick - tick_count);
+            int32_t diff = (int32_t)(task_slots[sleep_head]->wake_tick - sched_tick_count);
             wait_ticks = diff > 0 ? (uint32_t)diff : 1u;
         }
+#else
+        uint32_t wait_ticks = 0u;
+#endif
         arch_irq_unlock(key);
 #if ENABLE_SLEEP_HOOKS
         sched_on_sleep_enter();
@@ -323,45 +356,79 @@ static void *idle_entry(void *arg)
 #if ENABLE_SLEEP_HOOKS
         sched_on_sleep_exit();
 #endif
-        sched_yield();
     }
     return NULL;
 }
 
 /**
- * @brief Fallback return trampoline installed as on_exit for tasks that return without exiting.
- * @note Calls sched_task_exit(NULL) and does not return.
- */
-static void task_exit_trampoline(void)
-{
-    sched_task_exit(NULL);
-}
-
-/**
- * @brief Wrapper entry point executed by newly initialized task contexts.
- * @param raw_task Pointer to the task's task_t TCB.
- * @note Invokes task->entry(task->arg) and passes its return value to sched_task_exit().
- */
-static void task_entry_trampoline(void *raw_task)
-{
-    task_t *task = (task_t *)raw_task;
-    void *ret = task->entry(task->arg);
-    sched_task_exit(ret);
-}
-
-/**
- * @brief Scans task_slots[1..MAX_TASKS-1] for the first unoccupied slot.
+ * @brief Allocates the first unoccupied user slot in task_slots[1..MAX_TASKS-1].
  * @return Slot index in [1, MAX_TASKS - 1], or TASK_NONE if all user slots are in use.
  * @pre Caller holds arch_irq_lock().
  */
 static uint8_t alloc_task_slot(void)
 {
+#if MAX_TASKS <= 32
+    if (free_slots_mask == 0u) {
+        return TASK_NONE;
+    }
+    uint8_t slot = (uint8_t)arch_count_trailing_zeros32(free_slots_mask);
+    free_slots_mask &= ~(1u << slot);
+    return slot;
+#else
     for (uint8_t i = 1; i < MAX_TASKS; i++) {
         if (task_slots[i] == NULL) {
             return i;
         }
     }
     return TASK_NONE;
+#endif
+}
+
+#if MAX_DYNAMIC_TASKS > 0
+/**
+ * @brief Allocates a free dynamic TCB index from dyn_tasks[].
+ * @return Index in [0, MAX_DYNAMIC_TASKS - 1], or TASK_NONE if pool is full.
+ * @pre Caller holds arch_irq_lock().
+ */
+static uint8_t alloc_dyn_idx(void)
+{
+#if MAX_DYNAMIC_TASKS <= 32
+    if (free_dyn_mask == 0u) {
+        return TASK_NONE;
+    }
+    uint8_t idx = (uint8_t)arch_count_trailing_zeros32(free_dyn_mask);
+    free_dyn_mask &= ~(1u << idx);
+    return idx;
+#else
+    for (uint8_t i = 0; i < MAX_DYNAMIC_TASKS; i++) {
+        if (dyn_tasks[i].state == TASK_UNUSED) {
+            return i;
+        }
+    }
+    return TASK_NONE;
+#endif
+}
+#endif
+
+/**
+ * @brief Reclaims a task's slot in task_slots[], marks it TASK_UNUSED, and frees dynamic TCBs.
+ * @param t Task TCB to reclaim (must have valid id in [1, MAX_TASKS - 1]).
+ * @pre Caller holds arch_irq_lock().
+ */
+static void free_task_slot_and_tcb(task_t *t)
+{
+    uint8_t id = t->id;
+    task_slots[id] = NULL;
+    t->state = TASK_UNUSED;
+#if MAX_TASKS <= 32
+    free_slots_mask |= (1u << id);
+#endif
+#if MAX_DYNAMIC_TASKS > 0 && MAX_DYNAMIC_TASKS <= 32
+    if (!(t->flags & TASK_FLAG_STATIC)) {
+        uint32_t idx = (uint32_t)(t - dyn_tasks);
+        free_dyn_mask |= (1u << idx);
+    }
+#endif
 }
 
 /**
@@ -385,8 +452,6 @@ static void task_init_and_schedule(task_t *tcb, uint8_t slot_id,
 {
     task_slots[slot_id] = tcb;
     tcb->id             = slot_id;
-    tcb->entry          = entry;
-    tcb->arg            = arg;
     tcb->wake_tick      = 0;
 #if ENABLE_TASK_ERRNO
     tcb->task_errno     = 0;
@@ -405,8 +470,8 @@ static void task_init_and_schedule(task_t *tcb, uint8_t slot_id,
     tcb->stack_base     = stack_addr;
 #endif
     tcb->stack_ptr      = arch_stack_init(stack_addr, stack_bytes,
-                                          task_entry_trampoline, tcb,
-                                          task_exit_trampoline);
+                                          entry, arg,
+                                          (void (*)(void *))sched_task_exit);
 #if ENABLE_STACK_GUARD
     arch_stack_guard_init(stack_addr, stack_bytes);
 #endif
@@ -430,9 +495,18 @@ void sched_init(void)
     sleep_head = TASK_NONE;
     sched_current_task = NULL;
     sched_pending_next_task = NULL;
-    tick_count = 0;
+    sched_tick_count = 0;
     active_user_tasks = 0;
     boot_errno = 0;
+#if MAX_TASKS <= 32
+    free_slots_mask = (0xFFFFFFFFu >> (32u - MAX_TASKS)) & ~1u;
+#endif
+#if MAX_DYNAMIC_TASKS > 0 && MAX_DYNAMIC_TASKS <= 32
+    free_dyn_mask = 0xFFFFFFFFu >> (32u - MAX_DYNAMIC_TASKS);
+#endif
+#if SCHED_ROUND_ROBIN && SCHED_RR_TICKS > 1
+    rr_ticks = SCHED_RR_TICKS;
+#endif
 
     for (uint16_t i = 0; i < MAX_PRIORITIES; i++) {
         ready_head[i] = TASK_NONE;
@@ -458,8 +532,6 @@ void sched_init(void)
     idle->base_priority = IDLE_PRIORITY;
 #endif
     idle->flags         = TASK_FLAG_DETACHED | TASK_FLAG_STATIC;
-    idle->entry         = idle_entry;
-    idle->arg           = NULL;
     idle->wake_tick     = 0;
 #if ENABLE_TASK_ERRNO
     idle->task_errno    = 0;
@@ -473,8 +545,8 @@ void sched_init(void)
     idle->stack_base    = idle_stack;
 #endif
     idle->stack_ptr     = arch_stack_init(idle_stack, IDLE_STACK_SIZE,
-                                          task_entry_trampoline, idle,
-                                          task_exit_trampoline);
+                                          idle_entry, NULL,
+                                          (void (*)(void *))sched_task_exit);
 #if ENABLE_STACK_GUARD
     arch_stack_guard_init(idle_stack, IDLE_STACK_SIZE);
 #endif
@@ -533,22 +605,22 @@ int sched_task_create(uint16_t *out_id, void *stack_addr, size_t stack_bytes,
     }
 
     uint32_t key = arch_irq_lock();
-    task_t *tcb = NULL;
-    uint8_t dyn_idx = 0;
-    for (uint8_t i = 0; i < MAX_DYNAMIC_TASKS; i++) {
-        if (dyn_tasks[i].state == TASK_UNUSED) {
-            tcb = &dyn_tasks[i];
-            dyn_idx = i;
-            break;
-        }
-    }
-
-    uint8_t slot_id = tcb ? alloc_task_slot() : TASK_NONE;
-    if (!tcb || slot_id == TASK_NONE) {
+    uint8_t dyn_idx = alloc_dyn_idx();
+    if (dyn_idx == TASK_NONE) {
         arch_irq_unlock(key);
         return EAGAIN;
     }
 
+    uint8_t slot_id = alloc_task_slot();
+    if (slot_id == TASK_NONE) {
+#if MAX_DYNAMIC_TASKS <= 32
+        free_dyn_mask |= (1u << dyn_idx);
+#endif
+        arch_irq_unlock(key);
+        return EAGAIN;
+    }
+
+    task_t *tcb = &dyn_tasks[dyn_idx];
     if (!stack_addr) {
         stack_addr  = default_stacks[dyn_idx];
         stack_bytes = DEFAULT_STACK_SIZE;
@@ -579,8 +651,7 @@ _Noreturn void sched_task_exit(void *exit_value)
 
 #if ENABLE_TASK_JOIN
     if (self->flags & TASK_FLAG_DETACHED) {
-        task_slots[self->id] = NULL;
-        self->state = TASK_UNUSED;
+        free_task_slot_and_tcb(self);
     } else {
         self->exit_value = exit_value;
         self->state = TASK_DEAD;
@@ -588,8 +659,7 @@ _Noreturn void sched_task_exit(void *exit_value)
     }
 #else
     (void)exit_value;
-    task_slots[self->id] = NULL;
-    self->state = TASK_UNUSED;
+    free_task_slot_and_tcb(self);
 #endif
 
     /* On ARM, PendSV runs immediately after arch_irq_unlock() switches off this exiting task. */
@@ -629,8 +699,7 @@ int sched_task_join(uint16_t id, void **out_value)
     if (out_value) {
         *out_value = target->exit_value;
     }
-    task_slots[id] = NULL;
-    target->state = TASK_UNUSED;
+    free_task_slot_and_tcb(target);
     arch_irq_unlock(key);
     return 0;
 #else
@@ -655,8 +724,7 @@ int sched_task_detach(uint16_t id)
 
 #if ENABLE_TASK_JOIN
     if (target->state == TASK_DEAD) {
-        task_slots[id] = NULL;
-        target->state = TASK_UNUSED;
+        free_task_slot_and_tcb(target);
     } else {
         target->flags |= TASK_FLAG_DETACHED;
     }
@@ -683,7 +751,7 @@ void sched_sleep_ticks(uint32_t ticks)
     uint32_t key = arch_irq_lock();
     sync_ticks();
     sched_current_task->state = TASK_SLEEPING;
-    sleep_insert(sched_current_task, tick_count + ticks);
+    sleep_insert(sched_current_task, sched_tick_count + ticks);
     sched_reschedule_locked();
     arch_irq_unlock(key);
 }
@@ -717,10 +785,17 @@ void sched_wait_enqueue(uint8_t *head, uint8_t *tail, uint32_t irq_key)
     arch_irq_unlock(irq_key);
 }
 
-int sched_wait_wake_one(uint8_t *head, uint8_t *tail)
+/**
+ * @brief Pops the head task from [head, tail], marks it TASK_READY, and enqueues it.
+ * @param head Pointer to wait queue head slot index.
+ * @param tail Pointer to wait queue tail slot index.
+ * @return Pointer to the woken task, or NULL if the wait queue was empty.
+ * @pre Caller holds arch_irq_lock().
+ */
+static task_t *wait_wake_one_locked(uint8_t *head, uint8_t *tail)
 {
     if (*head == TASK_NONE) {
-        return 0;
+        return NULL;
     }
 
     task_t *task = task_slots[*head];
@@ -734,6 +809,21 @@ int sched_wait_wake_one(uint8_t *head, uint8_t *tail)
     task->prev = TASK_NONE;
     task->state = TASK_READY;
     ready_enqueue(task);
+    return task;
+}
+
+int sched_wait_wake_one_nosched(uint8_t *head, uint8_t *tail)
+{
+    task_t *task = wait_wake_one_locked(head, tail);
+    return (task && sched_current_task && task->priority < sched_current_task->priority) ? 1 : 0;
+}
+
+int sched_wait_wake_one(uint8_t *head, uint8_t *tail)
+{
+    task_t *task = wait_wake_one_locked(head, tail);
+    if (!task) {
+        return 0;
+    }
 
     if (sched_current_task && task->priority < sched_current_task->priority) {
         sched_reschedule_locked();
@@ -780,17 +870,23 @@ void sched_set_priority(task_t *task, uint8_t priority)
 
 void sched_tick_isr(void)
 {
-    tick_count++;
-    sleep_wake_due(tick_count);
+    sched_tick_count++;
+    sleep_wake_due(sched_tick_count);
     if (sched_current_task && ready_mask != 0) {
         uint32_t highest = arch_count_trailing_zeros32(ready_mask);
-        /* Preempt on strictly higher priority, or rotate equal-priority peers when round-robin is enabled. */
-        if (highest < sched_current_task->priority
-#if SCHED_ROUND_ROBIN
-            || highest == sched_current_task->priority
-#endif
-        ) {
+        if (highest < sched_current_task->priority) {
             sched_reschedule_locked();
+#if SCHED_ROUND_ROBIN
+        } else if (highest == sched_current_task->priority) {
+#if SCHED_RR_TICKS > 1
+            if (--rr_ticks == 0u) {
+                rr_ticks = SCHED_RR_TICKS;
+                sched_reschedule_locked();
+            }
+#else
+            sched_reschedule_locked();
+#endif
+#endif
         }
     }
 }

@@ -38,12 +38,43 @@ static inline uint32_t accel_crc32(uint32_t seed, const void *data, size_t bytes
 {
     return arch_accel_crc32(seed, data, bytes);
 }
+#elif CRC32_FAST
+/**
+ * @brief Computes an IEEE 802.3 CRC-32 checksum using a 16-entry nibble table (`0xEDB88320u`).
+ *
+ * Selected at compile time when `HAS_CRC == 0` and `CRC32_FAST != 0`. Uses a 64-byte
+ * `.rodata` nibble lookup table (2 lookups per byte) matching the bitwise reflected
+ * `0xEDB88320u` polynomial with pre- and post-inversion (`~seed` / `~crc`).
+ *
+ * @param[in] seed  Initial CRC-32 value (`0u` for a fresh buffer, or prior result to chain).
+ * @param[in] data  Input byte buffer (must be valid for `bytes` bytes when `bytes > 0`).
+ * @param[in] bytes Number of bytes to process.
+ * @return Updated 32-bit CRC-32 checksum.
+ * @note Pure computation with no shared state; safe in both task and ISR contexts.
+ */
+static inline uint32_t accel_crc32(uint32_t seed, const void *data, size_t bytes)
+{
+    static const uint32_t tbl[16] = {
+        0x00000000u, 0x1DB71064u, 0x3B6E20C8u, 0x26D930ACu,
+        0x76DC4190u, 0x6B6B51F4u, 0x4DB26158u, 0x5005713Cu,
+        0xEDB88320u, 0xF00F9344u, 0xD6D6A3E8u, 0xCB61B38Cu,
+        0x9B64C2B0u, 0x86D3D2D4u, 0xA00AE278u, 0xBDBDF21Cu,
+    };
+    const uint8_t *p = (const uint8_t *)data;
+    uint32_t crc = ~seed;
+    for (size_t i = 0; i < bytes; i++) {
+        crc ^= p[i];
+        crc = (crc >> 4) ^ tbl[crc & 0x0Fu];
+        crc = (crc >> 4) ^ tbl[crc & 0x0Fu];
+    }
+    return ~crc;
+}
 #else
 /**
  * @brief Computes an IEEE 802.3 CRC-32 checksum in software (`0xEDB88320u`).
  *
- * Selected at compile time when `HAS_CRC == 0`. Uses bitwise reflected polynomial
- * `0xEDB88320u` with pre- and post-inversion (`~seed` / `~crc`).
+ * Selected at compile time when `HAS_CRC == 0` and `CRC32_FAST == 0`. Uses bitwise
+ * reflected polynomial `0xEDB88320u` with pre- and post-inversion (`~seed` / `~crc`).
  *
  * @param[in] seed  Initial CRC-32 value (`0u` for a fresh buffer, or prior result to chain).
  * @param[in] data  Input byte buffer (must be valid for `bytes` bytes when `bytes > 0`).

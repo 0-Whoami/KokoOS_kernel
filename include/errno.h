@@ -27,6 +27,8 @@ int *errno_location(void);
 #define ENOENT    2
 /** @brief Input/output error. */
 #define EIO       5
+/** @brief Bad file descriptor or invalid open access mode. */
+#define EBADF     9
 /** @brief Resource temporarily unavailable (e.g., task slot or dynamic pool exhausted). */
 #define EAGAIN    11
 /** @brief Out of memory or descriptor slots (e.g., `open()` when `MAX_FILES == 0`). */

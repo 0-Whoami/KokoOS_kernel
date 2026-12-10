@@ -6,8 +6,6 @@
 #include "arch.h"
 #include "config_defaults.h"
 
-/** @brief System Control Block Interrupt Control and State Register address. */
-#define SCB_ICSR_ADDR 0xE000ED04u
 /** @brief System Control Block System Handler Priority Register 3 address (PendSV and SysTick). */
 #define SCB_SHPR3_ADDR 0xE000ED20u
 /** @brief System Control Block System Handler Control and State Register address. */
@@ -25,16 +23,10 @@
 /** @brief SysTick Current Value Register address. */
 #define SYST_CVR_ADDR 0xE000E018u
 
-/** @brief Bit 28 in SCB_ICSR used to pend the PendSV exception. */
-#define PENDSVSET_BIT (1u << 28)
-
 #ifndef CPU_HZ
 /** @brief Default core clock frequency in Hz when not specified by the board configuration. */
 #define CPU_HZ 25000000u
 #endif
-
-/** @brief Monotonic OS tick counter (in ticks at TICK_HZ, wrapping modulo 2^32); incremented in SysTick_Handler(). */
-static volatile uint32_t arm_ticks;
 
 /* Kernel tick hook defined in kernel/src/sched.c. */
 void sched_tick_isr(void);
@@ -46,7 +38,6 @@ void arch_init(void)
     volatile uint32_t *cvr = (volatile uint32_t *)SYST_CVR_ADDR;
     volatile uint32_t *csr = (volatile uint32_t *)SYST_CSR_ADDR;
 
-    arm_ticks = 0;
     *shpr3 |= (0xFF000000u | 0x00FF0000u); /* Lowest priority for PendSV and SysTick */
     *rvr = (CPU_HZ / (uint32_t)TICK_HZ) - 1u;
     *cvr = 0u;
@@ -60,8 +51,8 @@ void arch_init(void)
 }
 
 uint32_t *arch_stack_init(void *stack_base, size_t stack_bytes,
-                          void (*entry)(void *), void *arg,
-                          void (*on_exit)(void))
+                          void *(*entry)(void *), void *arg,
+                          void (*on_exit)(void *))
 {
     /* Enforce AAPCS 8-byte stack alignment at initial top-of-stack. */
     uintptr_t top = ((uintptr_t)stack_base + stack_bytes) & ~(uintptr_t)7u;
@@ -90,13 +81,6 @@ uint32_t *arch_stack_init(void *stack_base, size_t stack_bytes,
     return sp;
 }
 
-void arch_switch_context(uint32_t **from_sp, uint32_t *to_sp)
-{
-    (void)from_sp;
-    (void)to_sp;
-    *(volatile uint32_t *)SCB_ICSR_ADDR = PENDSVSET_BIT;
-}
-
 _Noreturn void arch_stop_scheduler(void)
 {
     for (;;)
@@ -105,52 +89,18 @@ _Noreturn void arch_stop_scheduler(void)
     }
 }
 
-void arch_yield(void)
-{
-    *(volatile uint32_t *)SCB_ICSR_ADDR = PENDSVSET_BIT;
-}
-
-uint32_t arch_irq_lock(void)
-{
-    uint32_t basepri;
-    __asm__ volatile(
-        "mrs %0, basepri\n"
-        "msr basepri, %1\n"
-        "isb"
-        : "=&r"(basepri)
-        : "r"((uint32_t)KERNEL_IRQ_PRIO)
-        : "memory");
-    return basepri;
-}
-
-void arch_irq_unlock(uint32_t key)
-{
-    __asm__ volatile(
-        "msr basepri, %0\n"
-        "isb"
-        :
-        : "r"(key)
-        : "memory");
-}
-
 void arch_idle_sleep(uint32_t ticks)
 {
     (void)ticks;
     __asm__ volatile("wfi");
 }
 
-uint32_t arch_tick_now(void)
-{
-    return arm_ticks;
-}
-
 /**
  * @brief Cortex-M SysTick interrupt handler advancing the OS tick counter and scheduler.
- * @note Runs in Handler mode; increments @ref arm_ticks and notifies sched_tick_isr().
+ * @note Runs in Handler mode; notifies sched_tick_isr() to advance the OS tick counter.
  */
 void SysTick_Handler(void)
 {
-    arm_ticks++;
     sched_tick_isr();
 }
 

@@ -67,6 +67,11 @@
 #define SCHED_ROUND_ROBIN 1
 #endif
 
+#ifndef SCHED_RR_TICKS
+/** @brief Number of OS ticks per equal-priority round-robin time slice (`1` = rotate every tick). */
+#define SCHED_RR_TICKS 1
+#endif
+
 #ifndef MUTEX_PRIORITY_INHERIT
 /** @brief Enables (`1`) priority inheritance on mutex contention and `base_priority` in `task_t` (`0` omits both). */
 #define MUTEX_PRIORITY_INHERIT 1
@@ -90,6 +95,16 @@
 #ifndef ENABLE_PRINTF_64
 /** @brief Enables (`1`) 64-bit integer formatting and `l`/`ll` modifiers in `os_vsnprintf()` (`0` restricts to 32-bit). */
 #define ENABLE_PRINTF_64 0
+#endif
+
+#ifndef PRINTF_BUF_SIZE
+#if TARGET_HOST
+/** @brief Stack flush buffer size in bytes for `os_printf()` (`256` on host, `64` on embedded). */
+#define PRINTF_BUF_SIZE 256
+#else
+/** @brief Stack flush buffer size in bytes for `os_printf()` (`256` on host, `64` on embedded). */
+#define PRINTF_BUF_SIZE 64
+#endif
 #endif
 
 #ifndef ENABLE_TASK_JOIN
@@ -123,8 +138,18 @@
 #endif
 
 #ifndef HAS_CRC
-/** @brief Dispatches accel_crc32() to arch_accel_crc32() when `1`, or inline software CRC-32 when `0`. */
+/** @brief Dispatches accel_crc32() to arch_accel_crc32() when `1`, or software CRC-32 when `0`. */
 #define HAS_CRC 0
+#endif
+
+#ifndef CRC32_FAST
+/** @brief Enables (`1`) a 64-byte nibble lookup table for software accel_crc32() when `HAS_CRC == 0`. */
+#define CRC32_FAST 0
+#endif
+
+#ifndef ENABLE_FD_ACCESS_CHECK
+/** @brief Stores open mode flags in `fd_table[]` and enforces `O_RDONLY`/`O_WRONLY` (`1`) or omits flags (`0`). */
+#define ENABLE_FD_ACCESS_CHECK 0
 #endif
 
 #ifndef ENABLE_STACK_GUARD
@@ -159,6 +184,8 @@ _Static_assert(MAX_TASKS >= 2 && MAX_TASKS <= 254,
 _Static_assert(MAX_DYNAMIC_TASKS >= 0 && MAX_DYNAMIC_TASKS < MAX_TASKS,
                "MAX_DYNAMIC_TASKS must be in [0, MAX_TASKS - 1]");
 _Static_assert(TICK_HZ >= 1, "TICK_HZ must be positive");
+_Static_assert(SCHED_RR_TICKS >= 1, "SCHED_RR_TICKS must be positive");
+_Static_assert(PRINTF_BUF_SIZE >= 16, "PRINTF_BUF_SIZE must be >= 16");
 _Static_assert(DEFAULT_STACK_SIZE >= 512, "Stack too small");
 _Static_assert(IDLE_STACK_SIZE >= 256, "Idle stack too small");
 _Static_assert(!(HAS_MPU && TARGET_HOST), "HAS_MPU is not supported on TARGET_HOST");

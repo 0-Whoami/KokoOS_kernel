@@ -22,10 +22,10 @@
  */
 typedef struct
 {
-    ucontext_t context;    /**< Saved POSIX ucontext_t state for swapcontext(). */
-    void (*entry)(void *); /**< Task wrapper entry point. */
-    void *arg;             /**< Opaque argument passed to @ref entry. */
-    void (*on_exit)(void); /**< Fallback exit callback invoked if @ref entry returns. */
+    ucontext_t context;      /**< Saved POSIX ucontext_t state for swapcontext(). */
+    void *(*entry)(void *);  /**< Task wrapper entry point. */
+    void *arg;               /**< Opaque argument passed to @ref entry. */
+    void (*on_exit)(void *); /**< Exit callback invoked with @ref entry return value. */
 } host_frame_t;
 
 /** @brief Saved host bootstrap context from arch_start_first_task(); restored by arch_stop_scheduler(). */
@@ -36,12 +36,12 @@ static struct timespec boot_time;
 static uint32_t irq_depth;
 
 /**
- * @brief Reads the host CLOCK_MONOTONIC clock via direct Linux syscall.
+ * @brief Reads the host CLOCK_MONOTONIC clock via clock_gettime() (vDSO).
  * @param ts Destination timespec populated with current monotonic time.
  */
 static void host_read_monotonic(struct timespec *ts)
 {
-    syscall(SYS_clock_gettime, CLOCK_MONOTONIC, ts);
+    clock_gettime(CLOCK_MONOTONIC, ts);
 }
 
 /**
@@ -54,10 +54,10 @@ static void host_task_trampoline(uint32_t hi, uint32_t lo)
 {
     uintptr_t raw = ((uintptr_t)hi << 32) | (uintptr_t)lo;
     host_frame_t *frame = (host_frame_t *)raw;
-    frame->entry(frame->arg);
+    void *ret = frame->entry(frame->arg);
     if (frame->on_exit)
     {
-        frame->on_exit();
+        frame->on_exit(ret);
     }
 }
 
@@ -68,8 +68,8 @@ void arch_init(void)
 }
 
 uint32_t *arch_stack_init(void *stack_base, size_t stack_bytes,
-                          void (*entry)(void *), void *arg,
-                          void (*on_exit)(void))
+                          void *(*entry)(void *), void *arg,
+                          void (*on_exit)(void *))
 {
     /* Place 16-byte aligned host_frame_t at the bottom of the buffer and give the remainder to uc_stack. */
     uintptr_t aligned = ((uintptr_t)stack_base + 15u) & ~(uintptr_t)15u;

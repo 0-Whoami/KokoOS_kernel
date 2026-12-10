@@ -31,14 +31,14 @@ void arch_init(void);
  *
  * @param[in] stack_base  Lowest address of the allocated stack buffer.
  * @param[in] stack_bytes Total size of the stack buffer in bytes (`>= 512` for user tasks).
- * @param[in] entry       Task entry trampoline function invoked with `arg`.
+ * @param[in] entry       Task entry function invoked with `arg`.
  * @param[in] arg         Opaque pointer passed as the argument to `entry`.
- * @param[in] on_exit     Fallback exit handler invoked if `entry` returns without exiting.
+ * @param[in] on_exit     Exit handler invoked with `entry`'s return value when `entry` returns.
  * @return Initial saved stack pointer (or opaque context pointer) for the new task.
  */
 uint32_t *arch_stack_init(void *stack_base, size_t stack_bytes,
-                          void (*entry)(void *), void *arg,
-                          void (*on_exit)(void));
+                          void *(*entry)(void *), void *arg,
+                          void (*on_exit)(void *));
 
 /**
  * @brief Starts execution of the first scheduled task.
@@ -53,6 +53,9 @@ uint32_t *arch_stack_init(void *stack_base, size_t stack_bytes,
  */
 void arch_start_first_task(uint32_t *first_sp);
 
+#if TARGET_ARMV7EM
+#include "../arch/arm/armv7em/arch_inline.h"
+#else
 /**
  * @brief Switches execution from `*from_sp` to `to_sp` (or pends PendSV on ARM).
  *
@@ -63,17 +66,6 @@ void arch_start_first_task(uint32_t *first_sp);
  * @param[in]     to_sp   Saved stack pointer of the incoming task.
  */
 void arch_switch_context(uint32_t **from_sp, uint32_t *to_sp);
-
-/**
- * @brief Returns control to the host boot context or halts the CPU when idle.
- *
- * On host, restores `boot_context` saved by arch_start_first_task() so sched_start()
- * returns cleanly once no user tasks or sleepers remain. On ARMv7E-M, enters an
- * infinite `wfi` loop.
- *
- * @pre Called from the idle task with interrupts unlocked (`arch_irq_lock()` not held).
- */
-_Noreturn void arch_stop_scheduler(void);
 
 /**
  * @brief Triggers a synchronous or deferred reschedule on the target architecture.
@@ -107,6 +99,26 @@ uint32_t arch_irq_lock(void);
 void arch_irq_unlock(uint32_t key);
 
 /**
+ * @brief Returns the monotonically increasing OS tick count since arch_init().
+ *
+ * @return Elapsed ticks in `TICK_HZ` units (wraps modulo 2^32).
+ * @note Safe to call from both task and ISR contexts.
+ */
+uint32_t arch_tick_now(void);
+#endif
+
+/**
+ * @brief Returns control to the host boot context or halts the CPU when idle.
+ *
+ * On host, restores `boot_context` saved by arch_start_first_task() so sched_start()
+ * returns cleanly once no user tasks or sleepers remain. On ARMv7E-M, enters an
+ * infinite `wfi` loop.
+ *
+ * @pre Called from the idle task with interrupts unlocked (`arch_irq_lock()` not held).
+ */
+_Noreturn void arch_stop_scheduler(void);
+
+/**
  * @brief Enters adaptive low-power sleep for up to the specified number of ticks.
  *
  * On host, sleeps via `clock_nanosleep` for `ticks` (clamped to `>= 1`).
@@ -116,14 +128,6 @@ void arch_irq_unlock(uint32_t key);
  * @pre Must be called from the idle task with interrupts unlocked (`arch_irq_lock()` not held).
  */
 void arch_idle_sleep(uint32_t ticks);
-
-/**
- * @brief Returns the monotonically increasing OS tick count since arch_init().
- *
- * @return Elapsed ticks in `TICK_HZ` units (wraps modulo 2^32).
- * @note Safe to call from both task and ISR contexts.
- */
-uint32_t arch_tick_now(void);
 
 /**
  * @brief Saves the outgoing stack pointer and returns the next task's stack pointer.
