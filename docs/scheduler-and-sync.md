@@ -19,13 +19,16 @@ Every task, wait queue, and synchronization primitive communicates through **1-b
 
 ### `task_t` Layout (`include/sched.h`)
 
-`stack_base` and `stack_bytes` are not stored in `task_t` (only needed once during `arch_stack_init()`), and `arg` shares storage with `exit_value` via a union when `ENABLE_TASK_JOIN=1`:
+`stack_bytes` is never stored in `task_t` (only needed once during `arch_stack_init()`), `stack_base` is included only when `ENABLE_STACK_GUARD || HAS_MPU`, `stack_ptr` is fixed at offset `0` (`_Static_assert(offsetof(task_t, stack_ptr) == 0)` in `src/sched.c`) for the ARM `PendSV_Handler` inline fast-path, and `arg` shares storage with `exit_value` via a union when `ENABLE_TASK_JOIN=1`:
 
 ```c
 #define TASK_NONE 0xFFu
 
 typedef struct task {
     uint32_t     *stack_ptr;
+#if ENABLE_STACK_GUARD || HAS_MPU
+    void         *stack_base;
+#endif
     void       *(*entry)(void *);
 #if ENABLE_TASK_JOIN
     union {
@@ -71,6 +74,8 @@ typedef struct task {
 | `sched_wait_enqueue(head, tail, key)` | `void sched_wait_enqueue(uint8_t *head, uint8_t *tail, uint32_t irq_key)` — Blocks current task on a `uint8_t`-indexed wait queue and releases `irq_key` (caller must hold `arch_irq_lock()`). |
 | `sched_wait_wake_one` / `sched_wait_wake_all` | `int sched_wait_wake_one(uint8_t *head, uint8_t *tail)` / `int sched_wait_wake_all(uint8_t *head, uint8_t *tail)` — Wakes one or all waiting tasks and reschedules if a higher-priority task becomes ready. |
 | `sched_set_priority(task, prio)` | `void sched_set_priority(task_t *task, uint8_t priority)` — Adjusts task priority (used for mutex priority inheritance). |
+| `arch_prepare_next_task(sp)` | `uint32_t *arch_prepare_next_task(uint32_t *current_sp)` — Saves `current_sp`, promotes `sched_pending_next_task`, updates MPU region 7 (`#if HAS_MPU && TARGET_ARMV7EM`), checks stack canary (`#if ENABLE_STACK_GUARD`), and returns incoming `stack_ptr`. |
+| `sched_on_stack_overflow(task)` | `void sched_on_stack_overflow(task_t *task)` — (`#if ENABLE_STACK_GUARD`) Weak hook invoked on canary failure (`__builtin_trap()` on `TARGET_HOST`, `arch_stop_scheduler()` otherwise). |
 
 ---
 

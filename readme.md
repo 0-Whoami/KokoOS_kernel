@@ -14,6 +14,7 @@
 - **O(1) Priority Bitmap Scheduler**: Up to `MAX_PRIORITIES` (`<= 32`) levels with `arch_count_trailing_zeros32()`, optional round-robin (`SCHED_ROUND_ROBIN`), and tickless delta sleep.
 - **Zero-Unused-Overhead Memory Model**: `task_slots[MAX_TASKS]` (`MAX_TASKS <= 254`, `uint8_t` slot indices) pairs with static caller-supplied TCBs (`sched_task_create_static()`), a dedicated `idle_stack[IDLE_STACK_SIZE]`, and an opt-in dynamic pool (`MAX_DYNAMIC_TASKS`, `0` = `0` bytes `.bss`)—zero `malloc`.
 - **Compact POSIX Threads & Sync**: 5-byte `pthread_mutex_t` (with optional `MUTEX_PRIORITY_INHERIT`), 2-byte `pthread_cond_t` (`ENABLE_CONDVAR`), `pthread_create`/`join`/`detach` (`ENABLE_TASK_JOIN`), and per-task `errno` (`ENABLE_TASK_ERRNO`).
+- **Low-Latency ARMv7E-M & Stack Protection**: `arch_irq_lock()` and `PendSV_Handler` mask interrupts via `BASEPRI` (`KERNEL_IRQ_PRIO`) to leave high-priority ISRs unmasked, with an inline assembly `PendSV_Handler` swap when `!(HAS_MPU || ENABLE_STACK_GUARD)`, plus opt-in `0xA5A55A5Au` stack canary checks (`ENABLE_STACK_GUARD`) and region-7 32-byte MPU stack guards (`HAS_MPU`).
 - **Compile-Time Hardware Acceleration**: `include/accel.h` resolves `HAS_CRC`, `HAS_DMA`, and `HAS_DSP` at compile time with zero runtime overhead.
 
 ## Layout
@@ -36,4 +37,7 @@ make test
 
 # Cross-build the full OS for ARMv7E-M (requires arm-none-eabi-gcc)
 make ARCH=arm
+
+# Generate Doxygen API & internal reference HTML (requires doxygen)
+make docs
 ```

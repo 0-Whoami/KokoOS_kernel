@@ -1,8 +1,14 @@
+/**
+ * @file kernel/src/pthread.c
+ * @brief POSIX-like threads, mutexes with optional priority inheritance, and condition variables.
+ */
+
 #include "pthread.h"
 #include "arch.h"
 #include "errno.h"
 #include "sched.h"
 
+/** @brief Default thread priority assigned by pthread_attr_init() and default pthread_create(). */
 #define DEFAULT_THREAD_PRIORITY 16u
 
 int pthread_attr_init(pthread_attr_t *attr)
@@ -108,6 +114,13 @@ int pthread_yield(void)
     return 0;
 }
 
+/**
+ * @brief Releases a locked mutex, restores inherited priority if boosted, and wakes one waiter.
+ * @param mutex Mutex to release.
+ * @param self  Currently executing task TCB (from sched_current()).
+ * @return 0 on success, or EPERM if @p mutex is unlocked or owned by another task.
+ * @pre Caller holds arch_irq_lock().
+ */
 static int mutex_release_locked(pthread_mutex_t *mutex, task_t *self)
 {
     uint8_t self_id = self ? self->id : TASK_NONE;
@@ -157,6 +170,7 @@ int pthread_mutex_lock(pthread_mutex_t *mutex)
 
     uint32_t key = arch_irq_lock();
     task_t *self = sched_current();
+    /* Re-check in a loop because waking does not transfer ownership atomically under preemption. */
     while (mutex->locked) {
 #if MUTEX_PRIORITY_INHERIT
         task_t *owner = sched_task(mutex->owner);
@@ -164,6 +178,7 @@ int pthread_mutex_lock(pthread_mutex_t *mutex)
             sched_set_priority(owner, self->priority);
         }
 #endif
+        /* Drops IRQ lock upon sleep and re-acquires below before re-testing mutex->locked. */
         sched_wait_enqueue(&mutex->wait_head, &mutex->wait_tail, key);
         key = arch_irq_lock();
     }
@@ -229,6 +244,7 @@ int pthread_cond_wait(pthread_cond_t *restrict cond,
     if (!cond || !mutex) {
         return EINVAL;
     }
+    /* Release mutex and enqueue on cond under a single IRQ lock to avoid lost wakeups. */
     uint32_t key = arch_irq_lock();
     int rc = mutex_release_locked(mutex, sched_current());
     if (rc != 0) {

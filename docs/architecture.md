@@ -7,7 +7,7 @@
 The kernel eliminates heap allocation and unused RAM at compile time:
 - **Index-based linkage (`uint8_t`, `TASK_NONE = 0xFFu`)**: Ready queues, sleep lists, mutex/condvar wait queues, and `joiner` links store 1-byte slot indices into `task_slots[MAX_TASKS]` instead of 32-bit or 64-bit pointers.
 - **Static-first tasks + opt-in dynamic pool**: Static tasks (`sched_task_create_static()`) supply their own `task_t` and stack (e.g., from ELF `.bss.app_tcbs` / `.bss.app_stacks`). Setting `MAX_DYNAMIC_TASKS=0` compiles out `dyn_tasks[]` and `default_stacks[][]` completely (`0` bytes in `.bss`).
-- **Feature-gated fields & code**: `ENABLE_TASK_JOIN=0`, `ENABLE_TASK_ERRNO=0`, `ENABLE_CONDVAR=0`, and `MUTEX_PRIORITY_INHERIT=0` strip the corresponding fields from `task_t` and compile out unused functions.
+- **Feature-gated fields & code**: `ENABLE_TASK_JOIN=0`, `ENABLE_TASK_ERRNO=0`, `ENABLE_CONDVAR=0`, `MUTEX_PRIORITY_INHERIT=0`, `ENABLE_STACK_GUARD=0`, and `HAS_MPU=0` strip the corresponding fields from `task_t` and compile out unused functions/checks.
 
 ---
 
@@ -26,7 +26,7 @@ The kernel eliminates heap allocation and unused RAM at compile time:
 | Pool / Object | Condition | Purpose |
 |---------------|-----------|---------|
 | `task_slots[MAX_TASKS]` | Always | Pointer table mapping `uint8_t` slot ID (`0..MAX_TASKS-1`) to `task_t *` (`0` = idle) |
-| `idle_task` + `idle_stack[IDLE_STACK_SIZE]` | Always | Dedicated idle task TCB and 16-byte aligned stack |
+| `idle_task` + `idle_stack[IDLE_STACK_SIZE]` | Always | Dedicated idle task TCB and `STACK_ALIGN`-aligned stack (`32` B if `HAS_MPU`, else `16` B) |
 | `dyn_tasks[MAX_DYNAMIC_TASKS]` | `MAX_DYNAMIC_TASKS > 0` | Pool for `sched_task_create()` / `pthread_create()` (`0` B when `0`) |
 | `default_stacks[MAX_DYNAMIC_TASKS][DEFAULT_STACK_SIZE]` | `MAX_DYNAMIC_TASKS > 0` | Default stacks when `stack_addr == NULL` (`0` B when `0`) |
 
@@ -42,6 +42,9 @@ The kernel eliminates heap allocation and unused RAM at compile time:
 | `ENABLE_TASK_JOIN` | `1` | Omits `exit_value` union and `joiner` from `task_t`; `sched_task_join()` / `pthread_join()` return `ENOSYS` |
 | `ENABLE_TASK_ERRNO` | `1` | Omits `task_errno` from `task_t`; `errno_location()` returns `&boot_errno` |
 | `ENABLE_CONDVAR` | `1` | Omits `pthread_cond_init/destroy/wait/signal/broadcast` implementations |
+| `ENABLE_STACK_GUARD` | `0` | Omits `stack_base` (unless `HAS_MPU=1`), `0xA5A55A5Au` stack canary writes/checks, and `sched_on_stack_overflow()` |
+| `HAS_MPU` | `0` | Disables ARMv7E-M region-7 32-byte No-Access stack guard and keeps `STACK_ALIGN` at `16` B (`32` B when `1`) |
+| `KERNEL_IRQ_PRIO` | `0x80u` | Sets ARMv7E-M `BASEPRI` mask threshold used by `arch_irq_lock()` and `PendSV_Handler` |
 
 ### `_Static_assert` Invariants (`include/config_defaults.h`)
 
@@ -53,6 +56,8 @@ The kernel eliminates heap allocation and unused RAM at compile time:
 | Tick rate | `TICK_HZ >= 1` |
 | Default stack size | `DEFAULT_STACK_SIZE >= 512` |
 | Idle stack size | `IDLE_STACK_SIZE >= 256` |
+| MPU host guard | `!(HAS_MPU && TARGET_HOST)` |
+| Kernel IRQ priority | `KERNEL_IRQ_PRIO >= 0x10u && KERNEL_IRQ_PRIO <= 0xE0u && (KERNEL_IRQ_PRIO & 0x0Fu) == 0u` |
 
 ---
 

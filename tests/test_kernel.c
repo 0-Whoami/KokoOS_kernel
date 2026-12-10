@@ -1,3 +1,8 @@
+/**
+ * @file kernel/tests/test_kernel.c
+ * @brief Standalone kernel verification suite covering priorities, sync primitives, accel, and static tasks.
+ */
+
 #include "accel.h"
 #include "arch.h"
 #include "errno.h"
@@ -11,6 +16,7 @@
 _Static_assert(sizeof(pthread_mutex_t) == 5, "pthread_mutex_t must be 5 bytes");
 _Static_assert(sizeof(pthread_cond_t) == 2, "pthread_cond_t must be 2 bytes");
 
+/** @brief Asserts that @p cond evaluates non-zero; prints file/line and exits with status 1 on failure. */
 #define ASSERT_TRUE(cond)                                                   \
     do                                                                      \
     {                                                                       \
@@ -22,15 +28,26 @@ _Static_assert(sizeof(pthread_cond_t) == 2, "pthread_cond_t must be 2 bytes");
         }                                                                   \
     } while (0)
 
+/** @brief Next write index (0..7) into @ref order_log; reset per test run in priority_test_driver(). */
 static volatile int log_index;
+/** @brief Execution-order trace buffer storing up to 8 worker IDs recorded by record_step(). */
 static int order_log[8];
 
+/**
+ * @brief Appends a worker step marker to @ref order_log.
+ * @param value Integer step identifier to record.
+ */
 static void record_step(int value)
 {
     ASSERT_TRUE(log_index < 8);
     order_log[log_index++] = value;
 }
 
+/**
+ * @brief High-priority test worker verifying preemption, per-task errno across sleep, and exit value.
+ * @param arg Pointer to an `int` worker ID.
+ * @return `(void *)(uintptr_t)(id * 10)` passed back to pthread_join().
+ */
 static void *high_priority_worker(void *arg)
 {
     int id = *(int *)arg;
@@ -41,6 +58,11 @@ static void *high_priority_worker(void *arg)
     return (void *)(uintptr_t)(id * 10);
 }
 
+/**
+ * @brief Low-priority test worker verifying yield, per-task errno isolation, and pthread_exit().
+ * @param arg Pointer to an `int` worker ID.
+ * @return Never returns directly; exits via pthread_exit() with `(void *)(uintptr_t)(id * 10)`.
+ */
 static void *low_priority_worker(void *arg)
 {
     int id = *(int *)arg;
@@ -51,6 +73,11 @@ static void *low_priority_worker(void *arg)
     pthread_exit((void *)(uintptr_t)(id * 10));
 }
 
+/**
+ * @brief Test driver verifying priority preemption order and join return values.
+ * @param arg Unused argument.
+ * @return NULL on completion.
+ */
 static void *priority_test_driver(void *arg)
 {
     (void)arg;
@@ -82,11 +109,20 @@ static void *priority_test_driver(void *arg)
     return NULL;
 }
 
+/** @brief Mutex protecting @ref shared_ready, @ref shared_counter, and @ref sync_cond wait predicate. */
 static pthread_mutex_t sync_mutex = PTHREAD_MUTEX_INITIALIZER;
+/** @brief Condition variable signaled by cond_producer() once @ref shared_ready is set. */
 static pthread_cond_t sync_cond = PTHREAD_COND_INITIALIZER;
+/** @brief Producer-ready predicate (0 or 1); protected by @ref sync_mutex. */
 static int shared_ready;
+/** @brief Shared accumulator verified to equal 42 after producer/consumer completion; protected by @ref sync_mutex. */
 static int shared_counter;
 
+/**
+ * @brief Condition-variable consumer waiting on @ref sync_cond before incrementing @ref shared_counter.
+ * @param arg Unused argument.
+ * @return NULL on completion.
+ */
 static void *cond_consumer(void *arg)
 {
     (void)arg;
@@ -100,6 +136,11 @@ static void *cond_consumer(void *arg)
     return NULL;
 }
 
+/**
+ * @brief Condition-variable producer verifying EBUSY trylock, setting @ref shared_ready, and signaling.
+ * @param arg Unused argument.
+ * @return NULL on completion.
+ */
 static void *cond_producer(void *arg)
 {
     (void)arg;
@@ -112,6 +153,11 @@ static void *cond_producer(void *arg)
     return NULL;
 }
 
+/**
+ * @brief Test driver exercising mutex lock/trylock/unlock/destroy and condvar wait/signal/destroy.
+ * @param arg Unused argument.
+ * @return NULL on completion.
+ */
 static void *sync_test_driver(void *arg)
 {
     (void)arg;
@@ -137,6 +183,9 @@ static void *sync_test_driver(void *arg)
     return NULL;
 }
 
+/**
+ * @brief Verifies compile-time hardware/fallback primitives (CRC32, copy, int16 dot product).
+ */
 static void test_accel_primitives(void)
 {
     const char msg[] = "123456789";
@@ -152,17 +201,31 @@ static void test_accel_primitives(void)
     ASSERT_TRUE(accel_dot_i16(a, b, 4u) == (5 - 12 - 21 + 32));
 }
 
+/** @brief Reusable static TCB exercised across joinable, detached, and detach tests. */
 static task_t static_tcb;
+/** @brief 16-byte aligned static stack buffer (DEFAULT_STACK_SIZE bytes) paired with @ref static_tcb. */
 static uint8_t static_stack[DEFAULT_STACK_SIZE] __attribute__((aligned(16)));
+/** @brief Completion flag (0 or 1) set by static_det_worker() before exiting. */
 static volatile int static_det_done;
+/** @brief Completion flag (0 or 1) set by static_detach_worker() before returning. */
 static volatile int static_detach_done;
 
+/**
+ * @brief Joinable static task worker verifying argument delivery and exit value propagation.
+ * @param arg Expected constant `(void *)(uintptr_t)0x1234u`.
+ * @return `(void *)(uintptr_t)0x5678u` retrieved via sched_task_join().
+ */
 static void *static_join_worker(void *arg)
 {
     ASSERT_TRUE((uintptr_t)arg == 0x1234u);
     return (void *)(uintptr_t)0x5678u;
 }
 
+/**
+ * @brief Detached static task worker verifying argument delivery and explicit sched_task_exit().
+ * @param arg Expected constant `(void *)(uintptr_t)0xCAFEu`.
+ * @return Never returns; exits via sched_task_exit().
+ */
 static void *static_det_worker(void *arg)
 {
     ASSERT_TRUE((uintptr_t)arg == 0xCAFEu);
@@ -170,6 +233,11 @@ static void *static_det_worker(void *arg)
     sched_task_exit((void *)(uintptr_t)0xDEADu);
 }
 
+/**
+ * @brief Static task worker used to test sched_task_detach() both while sleeping and post-exit.
+ * @param arg Pointer to an `int` flag; non-zero sleeps 2 ticks before marking completion.
+ * @return NULL on completion.
+ */
 static void *static_detach_worker(void *arg)
 {
     int sleep_first = *(int *)arg;
@@ -180,6 +248,11 @@ static void *static_detach_worker(void *arg)
     return NULL;
 }
 
+/**
+ * @brief Test driver validating sched_task_create_static() error checks, reuse, join, and detach.
+ * @param arg Unused argument.
+ * @return NULL on completion.
+ */
 static void *static_task_test_driver(void *arg)
 {
     (void)arg;
@@ -245,6 +318,87 @@ static void *static_task_test_driver(void *arg)
     return NULL;
 }
 
+#if ENABLE_STACK_GUARD
+/** @brief Number of times sched_on_stack_overflow() was invoked during stack-guard tests. */
+static volatile int stack_overflow_hits;
+/** @brief Last TCB pointer passed to sched_on_stack_overflow(). */
+static task_t *volatile stack_overflow_task;
+
+/**
+ * @brief Test override recording overflow notifications and restoring the guard canary.
+ * @param task Task whose stack guard failed during reschedule.
+ */
+void sched_on_stack_overflow(task_t *task)
+{
+    stack_overflow_task = task;
+    stack_overflow_hits++;
+    arch_stack_guard_init(task->stack_base, sizeof(static_stack));
+}
+
+/**
+ * @brief Worker that corrupts its own stack guard canary and yields to trigger detection.
+ * @param arg Unused argument.
+ * @return NULL on completion.
+ */
+static void *stack_overflow_worker(void *arg)
+{
+    (void)arg;
+    ASSERT_TRUE(arch_stack_guard_check(static_stack, static_tcb.stack_ptr) == 1);
+
+    /* Locate and zero the canary word in the lower half of static_stack. */
+    volatile uint32_t *words = (volatile uint32_t *)static_stack;
+    size_t scan_words = (sizeof(static_stack) / 2u) / sizeof(uint32_t);
+    int corrupted = 0;
+    for (size_t i = 0; i < scan_words; i++) {
+        if (words[i] == 0xA5A55A5Au) {
+            uint32_t saved = words[i];
+            words[i] = 0u;
+            if (!arch_stack_guard_check(static_stack, static_tcb.stack_ptr)) {
+                corrupted = 1;
+                break;
+            }
+            words[i] = saved;
+        }
+    }
+    ASSERT_TRUE(corrupted == 1);
+
+    sched_yield();
+    return NULL;
+}
+
+/**
+ * @brief Verifies arch_stack_guard_init/check() and scheduler overflow callback invocation.
+ * @param arg Unused argument.
+ * @return NULL on completion.
+ */
+static void *stack_guard_test_driver(void *arg)
+{
+    (void)arg;
+    static uint8_t guard_buf[2048] __attribute__((aligned(16)));
+    memset(guard_buf, 0, sizeof(guard_buf));
+    arch_stack_guard_init(guard_buf, sizeof(guard_buf));
+    ASSERT_TRUE(arch_stack_guard_check(guard_buf, (const uint32_t *)guard_buf) == 1);
+    memset(guard_buf, 0, sizeof(guard_buf));
+    ASSERT_TRUE(arch_stack_guard_check(guard_buf, (const uint32_t *)guard_buf) == 0);
+
+    stack_overflow_hits = 0;
+    stack_overflow_task = NULL;
+    memset(static_stack, 0, sizeof(static_stack) / 2u);
+    uint16_t sid = 0;
+    ASSERT_TRUE(sched_task_create_static(&static_tcb, static_stack, sizeof(static_stack),
+                                         8, 0, stack_overflow_worker, NULL, &sid) == 0);
+    ASSERT_TRUE(sched_task_join(sid, NULL) == 0);
+    ASSERT_TRUE(stack_overflow_hits == 1);
+    ASSERT_TRUE(stack_overflow_task == &static_tcb);
+    ASSERT_TRUE(static_tcb.state == TASK_UNUSED);
+    return NULL;
+}
+#endif
+
+/**
+ * @brief Entry point for the standalone kernel test runner.
+ * @return 0 if all kernel tests pass (exits with 1 via ASSERT_TRUE on failure).
+ */
 int main(void)
 {
     test_accel_primitives();
@@ -265,6 +419,13 @@ int main(void)
     ASSERT_TRUE(pthread_join(t1, NULL) == 0);
     ASSERT_TRUE(pthread_join(t2, NULL) == 0);
     ASSERT_TRUE(pthread_join(t3, NULL) == 0);
+
+#if ENABLE_STACK_GUARD
+    pthread_t t4 = 0;
+    ASSERT_TRUE(pthread_create(&t4, &attr, stack_guard_test_driver, NULL) == 0);
+    sched_start();
+    ASSERT_TRUE(pthread_join(t4, NULL) == 0);
+#endif
 
     printf("sizeof(task_t)=%zu sizeof(pthread_mutex_t)=%zu sizeof(pthread_cond_t)=%zu\n",
            sizeof(task_t), sizeof(pthread_mutex_t), sizeof(pthread_cond_t));
