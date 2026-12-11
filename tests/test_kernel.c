@@ -110,9 +110,9 @@ static void *priority_test_driver(void *arg)
 }
 
 /** @brief Mutex protecting @ref shared_ready, @ref shared_counter, and @ref sync_cond wait predicate. */
-static pthread_mutex_t sync_mutex = PTHREAD_MUTEX_INITIALIZER;
+static MUTEX_DEFINE(sync_mutex);
 /** @brief Condition variable signaled by cond_producer() once @ref shared_ready is set. */
-static pthread_cond_t sync_cond = PTHREAD_COND_INITIALIZER;
+static COND_DEFINE(sync_cond);
 /** @brief Producer-ready predicate (0 or 1); protected by @ref sync_mutex. */
 static int shared_ready;
 /** @brief Shared accumulator verified to equal 42 after producer/consumer completion; protected by @ref sync_mutex. */
@@ -203,12 +203,18 @@ static void test_accel_primitives(void)
 
 /** @brief Reusable static TCB exercised across joinable, detached, and detach tests. */
 static task_t static_tcb;
-/** @brief 16-byte aligned static stack buffer (DEFAULT_STACK_SIZE bytes) paired with @ref static_tcb. */
-static uint8_t static_stack[DEFAULT_STACK_SIZE] __attribute__((aligned(16)));
+/** @brief TASK_STACK_ALIGN-aligned static stack buffer (DEFAULT_STACK_SIZE bytes) paired with @ref static_tcb. */
+static TASK_STACK_DEFINE(static_stack, DEFAULT_STACK_SIZE);
+/** @brief Static target TCB/stack used to test sched_task_detach() EBUSY while joined. */
+TASK_DEFINE(busy_target, DEFAULT_STACK_SIZE);
+/** @brief Static detacher TCB/stack used to test sched_task_detach() EBUSY while joined. */
+TASK_DEFINE(busy_detacher, DEFAULT_STACK_SIZE);
 /** @brief Completion flag (0 or 1) set by static_det_worker() before exiting. */
 static volatile int static_det_done;
 /** @brief Completion flag (0 or 1) set by static_detach_worker() before returning. */
 static volatile int static_detach_done;
+/** @brief Return code observed by detach_busy_worker() when detaching a joined task. */
+static volatile int detach_busy_rc;
 
 /**
  * @brief Joinable static task worker verifying argument delivery and exit value propagation.
@@ -245,6 +251,18 @@ static void *static_detach_worker(void *arg)
         sched_sleep_ticks(2);
     }
     static_detach_done = 1;
+    return NULL;
+}
+
+/**
+ * @brief Worker that attempts sched_task_detach() on a task with a blocked joiner.
+ * @param arg Target task ID cast via `(void *)(uintptr_t)target_id`.
+ * @return NULL on completion.
+ */
+static void *detach_busy_worker(void *arg)
+{
+    uint16_t target_id = (uint16_t)(uintptr_t)arg;
+    detach_busy_rc = sched_task_detach(target_id);
     return NULL;
 }
 
@@ -315,6 +333,25 @@ static void *static_task_test_driver(void *arg)
     ASSERT_TRUE(sched_task_detach(sid) == 0);
     ASSERT_TRUE(static_tcb.state == TASK_UNUSED);
 
+#if ENABLE_TASK_JOIN
+    /* Detach while another task is already blocked in sched_task_join() must return EBUSY */
+    uint16_t target_id = 0;
+    uint16_t detacher_id = 0;
+    detach_busy_rc = -1;
+    static_detach_done = 0;
+    ASSERT_TRUE(sched_task_create_static(&busy_target_tcb, busy_target_stack,
+                                         sizeof(busy_target_stack), 13, 0,
+                                         static_detach_worker, &sleep_yes, &target_id) == 0);
+    ASSERT_TRUE(sched_task_create_static(&busy_detacher_tcb, busy_detacher_stack,
+                                         sizeof(busy_detacher_stack), 14, 0,
+                                         detach_busy_worker,
+                                         (void *)(uintptr_t)target_id, &detacher_id) == 0);
+    ASSERT_TRUE(sched_task_join(target_id, NULL) == 0);
+    ASSERT_TRUE(sched_task_join(detacher_id, NULL) == 0);
+    ASSERT_TRUE(detach_busy_rc == EBUSY);
+    ASSERT_TRUE(static_detach_done == 1);
+#endif
+
     return NULL;
 }
 
@@ -374,7 +411,7 @@ static void *stack_overflow_worker(void *arg)
 static void *stack_guard_test_driver(void *arg)
 {
     (void)arg;
-    static uint8_t guard_buf[2048] __attribute__((aligned(16)));
+    static TASK_STACK_DEFINE(guard_buf, 2048);
     memset(guard_buf, 0, sizeof(guard_buf));
     arch_stack_guard_init(guard_buf, sizeof(guard_buf));
     ASSERT_TRUE(arch_stack_guard_check(guard_buf, (const uint32_t *)guard_buf) == 1);

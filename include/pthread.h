@@ -18,7 +18,7 @@ typedef uint16_t pthread_t;
 typedef struct {
     void    *stack_addr; /**< Explicit stack buffer base (`NULL` selects pooled `DEFAULT_STACK_SIZE`). */
     size_t   stack_size; /**< Stack size in bytes (`>= 512`; defaults to `DEFAULT_STACK_SIZE`). */
-    uint8_t  priority;   /**< Thread priority in `[0, MAX_PRIORITIES - 2]` (`0` = highest; defaults to `16`). */
+    uint8_t  priority;   /**< Thread priority in `[0, MAX_PRIORITIES - 2]` (`0` = highest; defaults to `DEFAULT_THREAD_PRIORITY`). */
     uint8_t  detached;   /**< Detach state (`PTHREAD_CREATE_JOINABLE` or `PTHREAD_CREATE_DETACHED`). */
 } pthread_attr_t;
 
@@ -65,11 +65,16 @@ typedef struct {
 /** @brief Static initializer for an empty `pthread_cond_t` (`TASK_NONE` waiters). */
 #define PTHREAD_COND_INITIALIZER  { 0xFFu, 0xFFu }
 
+/** @brief Defines and statically initializes an unlocked `pthread_mutex_t` named `name`. */
+#define MUTEX_DEFINE(name) pthread_mutex_t name = PTHREAD_MUTEX_INITIALIZER
+/** @brief Defines and statically initializes an empty `pthread_cond_t` named `name`. */
+#define COND_DEFINE(name)  pthread_cond_t name = PTHREAD_COND_INITIALIZER
+
 /**
  * @brief Initializes thread attributes with default stack size, priority, and joinability.
  *
- * Sets `stack_addr = NULL`, `stack_size = DEFAULT_STACK_SIZE`, `priority = 16`,
- * and `detached = PTHREAD_CREATE_JOINABLE`.
+ * Sets `stack_addr = NULL`, `stack_size = DEFAULT_STACK_SIZE`, `priority = DEFAULT_THREAD_PRIORITY`
+ * (`16` when `MAX_PRIORITIES > 17`, else `MAX_PRIORITIES / 2`), and `detached = PTHREAD_CREATE_JOINABLE`.
  *
  * @param[out] attr Thread attributes object to initialize.
  * @retval 0      Attributes initialized.
@@ -130,8 +135,8 @@ int pthread_attr_setpriority(pthread_attr_t *attr, uint8_t priority);
 /**
  * @brief Creates a new thread backed by sched_task_create().
  *
- * When `attr` is `NULL`, uses `DEFAULT_STACK_SIZE` from the dynamic pool, priority
- * `16`, and `PTHREAD_CREATE_JOINABLE`.
+ * When `attr` is `NULL`, uses `DEFAULT_STACK_SIZE` from the dynamic pool, default priority
+ * (`16` when `MAX_PRIORITIES > 17`, else `MAX_PRIORITIES / 2`), and `PTHREAD_CREATE_JOINABLE`.
  *
  * @param[out] thread        Receives the created thread ID (`1..MAX_TASKS-1`).
  * @param[in]  attr          Optional thread attributes (`NULL` for defaults).
@@ -176,6 +181,7 @@ int pthread_join(pthread_t thread, void **retval);
  * @param[in] thread Target thread ID (`1..MAX_TASKS-1`).
  * @retval 0      Thread detached (or reaped if already exited).
  * @retval EINVAL Invalid or unused `thread` ID.
+ * @retval EBUSY  Another thread is already blocked in pthread_join() on `thread` (`ENABLE_TASK_JOIN != 0`).
  * @note Safe in task context.
  */
 int pthread_detach(pthread_t thread);

@@ -143,7 +143,7 @@
 #endif
 
 #ifndef CRC32_FAST
-/** @brief Enables (`1`) a 64-byte nibble lookup table for software accel_crc32() when `HAS_CRC == 0`. */
+/** @brief Selects software accel_crc32() LUT (`0` = bit-by-bit, `1` = 64-byte nibble LUT, `2` = 1 KiB 256-entry byte LUT) when `HAS_CRC == 0`. */
 #define CRC32_FAST 0
 #endif
 
@@ -188,6 +188,10 @@ _Static_assert(SCHED_RR_TICKS >= 1, "SCHED_RR_TICKS must be positive");
 _Static_assert(PRINTF_BUF_SIZE >= 16, "PRINTF_BUF_SIZE must be >= 16");
 _Static_assert(DEFAULT_STACK_SIZE >= 512, "Stack too small");
 _Static_assert(IDLE_STACK_SIZE >= 256, "Idle stack too small");
+_Static_assert(!(TARGET_HOST && TARGET_ARMV7EM),
+               "TARGET_HOST and TARGET_ARMV7EM are mutually exclusive");
+_Static_assert(!(TARGET_HOST && (TICK_HZ > 1000000000L)),
+               "TICK_HZ must be <= 1000000000 on TARGET_HOST");
 _Static_assert(!(HAS_MPU && TARGET_HOST), "HAS_MPU is not supported on TARGET_HOST");
 _Static_assert(MAX_SPAWN_SLOTS >= 0, "MAX_SPAWN_SLOTS must be non-negative");
 _Static_assert(KERNEL_IRQ_PRIO >= 0x10u && KERNEL_IRQ_PRIO <= 0xE0u &&

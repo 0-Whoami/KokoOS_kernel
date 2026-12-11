@@ -9,7 +9,7 @@
 #include "sched.h"
 
 /** @brief Default thread priority assigned by pthread_attr_init() and default pthread_create(). */
-#define DEFAULT_THREAD_PRIORITY 16u
+#define DEFAULT_THREAD_PRIORITY ((uint8_t)((MAX_PRIORITIES > 17u) ? 16u : ((MAX_PRIORITIES) / 2u)))
 
 int pthread_attr_init(pthread_attr_t *attr)
 {
@@ -137,10 +137,12 @@ static int mutex_release_locked(pthread_mutex_t *mutex, task_t *self, int allow_
 
     mutex->locked = 0u;
     mutex->owner  = TASK_NONE;
-    if (allow_resched) {
-        sched_wait_wake_one(&mutex->wait_head, &mutex->wait_tail);
-    } else {
-        sched_wait_wake_one_nosched(&mutex->wait_head, &mutex->wait_tail);
+    if (mutex->wait_head != TASK_NONE) {
+        if (allow_resched) {
+            sched_wait_wake_one(&mutex->wait_head, &mutex->wait_tail);
+        } else {
+            sched_wait_wake_one_nosched(&mutex->wait_head, &mutex->wait_tail);
+        }
     }
     return 0;
 }

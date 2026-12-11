@@ -13,6 +13,14 @@
 /** @brief Sentinel task slot index indicating an empty queue link, no joiner, or no task (`MAX_TASKS <= 254`). */
 #define TASK_NONE 0xFFu
 
+#if HAS_MPU
+/** @brief Required stack buffer alignment in bytes (`32u` for ARMv7E-M MPU, `16u` otherwise). */
+#define TASK_STACK_ALIGN 32u
+#else
+/** @brief Required stack buffer alignment in bytes (`32u` for ARMv7E-M MPU, `16u` otherwise). */
+#define TASK_STACK_ALIGN 16u
+#endif
+
 /**
  * @brief Lifecycle states of a kernel task control block (`task_t`).
  */
@@ -34,9 +42,13 @@ typedef struct task {
     void         *stack_base;    /**< Lowest address of the task stack buffer (for guard/MPU checks). */
 #endif
 #if ENABLE_TASK_JOIN
-    void         *exit_value;    /**< Exit value stored for sched_task_join(). */
-#endif
+    union {
+        void     *exit_value;    /**< Exit value stored when `TASK_DEAD` for sched_task_join(). */
+        uint32_t  wake_tick;     /**< Target OS tick when a `TASK_SLEEPING` task wakes. */
+    };
+#else
     uint32_t      wake_tick;     /**< Target OS tick when a `TASK_SLEEPING` task wakes. */
+#endif
 #if ENABLE_TASK_ERRNO
     int           task_errno;    /**< Per-task `errno` storage returned by errno_location(). */
 #endif
@@ -53,6 +65,28 @@ typedef struct task {
     uint8_t       joiner;        /**< Slot index of task blocked in sched_task_join() (`TASK_NONE` if none). */
 #endif
 } task_t;
+
+/**
+ * @brief Declares a stack buffer `name` of `bytes` bytes aligned to `TASK_STACK_ALIGN`.
+ *
+ * @param name  Identifier of the `uint8_t` array stack buffer.
+ * @param bytes Stack buffer size in bytes.
+ */
+#define TASK_STACK_DEFINE(name, bytes) \
+    uint8_t name[(bytes)] __attribute__((aligned(TASK_STACK_ALIGN)))
+
+/**
+ * @brief Defines static TCB (`<name>_tcb`) and `TASK_STACK_ALIGN`-aligned stack (`<name>_stack`).
+ *
+ * Enforces `stack_bytes >= 512u` at compile time for use with sched_task_create_static().
+ *
+ * @param name        Identifier prefix generating `<name>_tcb` and `<name>_stack`.
+ * @param stack_bytes Stack buffer size in bytes (`>= 512u`).
+ */
+#define TASK_DEFINE(name, stack_bytes)                                        \
+    _Static_assert((stack_bytes) >= 512u, "Task stack must be >= 512 bytes"); \
+    static task_t name##_tcb;                                                 \
+    static TASK_STACK_DEFINE(name##_stack, (stack_bytes))
 
 /** @brief Currently executing task TCB (`NULL` before sched_start()`). Protected by arch_irq_lock() or PendSV. */
 extern task_t *sched_current_task;
@@ -110,7 +144,7 @@ void sched_start(void);
  * @param[in]  entry       Task entry function (must not be `NULL`).
  * @param[in]  arg         Opaque argument passed to `entry`.
  * @retval 0      Task created and made ready.
- * @retval EINVAL `entry` is `NULL`, `priority >= MAX_PRIORITIES - 1`, or `stack_addr != NULL && stack_bytes < 512`.
+ * @retval EINVAL `entry` is `NULL`, `priority >= MAX_PRIORITIES - 1`, `stack_addr != NULL && stack_bytes < 512`, or `stack_addr` is not 32-byte aligned when `HAS_MPU != 0`.
  * @retval EAGAIN `MAX_DYNAMIC_TASKS == 0`, dynamic TCB pool is full, or `task_slots[]` is full.
  * @note Acquires arch_irq_lock(). Safe before sched_start() and in task context; not ISR-safe.
  */
@@ -134,7 +168,7 @@ int sched_task_create(uint16_t *out_id, void *stack_addr, size_t stack_bytes,
  * @param[in]     arg         Opaque argument passed to `entry`.
  * @param[out]    out_id      Optional pointer receiving the task ID (`1..MAX_TASKS-1`); may be `NULL`.
  * @retval 0      Task created and made ready.
- * @retval EINVAL `tcb`, `stack_addr`, or `entry` is `NULL`, `stack_bytes < 512`, or `priority >= MAX_PRIORITIES - 1`.
+ * @retval EINVAL `tcb`, `stack_addr`, or `entry` is `NULL`, `stack_bytes < 512`, `priority >= MAX_PRIORITIES - 1`, or `stack_addr` is not 32-byte aligned when `HAS_MPU != 0`.
  * @retval EAGAIN All `MAX_TASKS - 1` user task slots are occupied.
  * @note Acquires arch_irq_lock(). Safe before sched_start() and in task context; not ISR-safe.
  */
@@ -178,6 +212,7 @@ int sched_task_join(uint16_t id, void **out_value);
  * @param[in] id Target user task ID (`1..MAX_TASKS-1`).
  * @retval 0      Task marked detached (or reaped if already `TASK_DEAD`).
  * @retval EINVAL `id == 0`, `id >= MAX_TASKS`, or target slot is vacant/`TASK_UNUSED`.
+ * @retval EBUSY  Another task is already blocked in sched_task_join() on `id` (`ENABLE_TASK_JOIN != 0`).
  * @note Acquires arch_irq_lock(). Safe in task context.
  */
 int sched_task_detach(uint16_t id);
@@ -195,7 +230,7 @@ void sched_yield(void);
 /**
  * @brief Sleeps the calling task for at least `ticks` OS ticks.
  *
- * Inserts the task into the delta-ordered sleep list (`TASK_SLEEPING`) until
+ * Inserts the task into the ascending `wake_tick`-ordered sleep list (`TASK_SLEEPING`) until
  * `sched_tick_count + ticks` and reschedules. Calling with `ticks == 0` delegates to
  * sched_yield().
  *
@@ -210,7 +245,10 @@ void sched_sleep_ticks(uint32_t ticks);
  * @return Active `task_t *`, or `NULL` before sched_start() is called.
  * @note Safe to call from both task and ISR contexts.
  */
-task_t *sched_current(void);
+static inline task_t *sched_current(void)
+{
+    return sched_current_task;
+}
 
 /**
  * @brief Returns the TCB pointer for task slot `id`.

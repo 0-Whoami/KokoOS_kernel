@@ -26,7 +26,7 @@ The kernel eliminates heap allocation and unused RAM at compile time:
 | Pool / Object | Condition | Purpose |
 |---------------|-----------|---------|
 | `task_slots[MAX_TASKS]` | Always | Pointer table mapping `uint8_t` slot ID (`0..MAX_TASKS-1`) to `task_t *` (`0` = idle) |
-| `idle_task` + `idle_stack[IDLE_STACK_SIZE]` | Always | Dedicated idle task TCB and `STACK_ALIGN`-aligned stack (`32` B if `HAS_MPU`, else `16` B) |
+| `idle_task` + `idle_stack[IDLE_STACK_SIZE]` | Always | Dedicated idle task TCB and `TASK_STACK_ALIGN`-aligned stack (`32` B if `HAS_MPU`, else `16` B) |
 | `dyn_tasks[MAX_DYNAMIC_TASKS]` | `MAX_DYNAMIC_TASKS > 0` | Pool for `sched_task_create()` / `pthread_create()` (`0` B when `0`) |
 | `default_stacks[MAX_DYNAMIC_TASKS][DEFAULT_STACK_SIZE]` | `MAX_DYNAMIC_TASKS > 0` | Default stacks when `stack_addr == NULL` (`0` B when `0`) |
 
@@ -44,7 +44,7 @@ The kernel eliminates heap allocation and unused RAM at compile time:
 | `ENABLE_TASK_ERRNO` | `1` | Omits `task_errno` from `task_t`; `errno_location()` returns `&boot_errno` |
 | `ENABLE_CONDVAR` | `1` | Omits `pthread_cond_init/destroy/wait/signal/broadcast` implementations |
 | `ENABLE_STACK_GUARD` | `0` | Omits `stack_base` (unless `HAS_MPU=1`), `0xA5A55A5Au` stack canary writes/checks, and `sched_on_stack_overflow()` |
-| `HAS_MPU` | `0` | Disables ARMv7E-M region-7 32-byte No-Access stack guard and keeps `STACK_ALIGN` at `16` B (`32` B when `1`) |
+| `HAS_MPU` | `0` | Disables ARMv7E-M region-7 32-byte No-Access stack guard and keeps `TASK_STACK_ALIGN` at `16` B (`32` B when `1`) |
 | `KERNEL_IRQ_PRIO` | `0x80u` | Sets ARMv7E-M `BASEPRI` mask threshold used by `arch_irq_lock()` and `PendSV_Handler` |
 
 ### `_Static_assert` Invariants (`include/config_defaults.h`)
@@ -58,6 +58,8 @@ The kernel eliminates heap allocation and unused RAM at compile time:
 | Round-robin slice | `SCHED_RR_TICKS >= 1` |
 | Default stack size | `DEFAULT_STACK_SIZE >= 512` |
 | Idle stack size | `IDLE_STACK_SIZE >= 256` |
+| Target mutual exclusion | `!(TARGET_HOST && TARGET_ARMV7EM)` |
+| Host tick cap | `!(TARGET_HOST && (TICK_HZ > 1000000000L))` |
 | MPU host guard | `!(HAS_MPU && TARGET_HOST)` |
 | Kernel IRQ priority | `KERNEL_IRQ_PRIO >= 0x10u && KERNEL_IRQ_PRIO <= 0xE0u && (KERNEL_IRQ_PRIO & 0x0Fu) == 0u` |
 
@@ -69,7 +71,7 @@ Hardware acceleration resolves **strictly at compile time** via `#if`:
 
 | Primitive | Signature | Hardware Flag | Fallback When `0` |
 |-----------|-----------|---------------|-------------------|
-| `accel_crc32` | `uint32_t accel_crc32(uint32_t seed, const void *data, size_t bytes)` | `HAS_CRC=1` -> `arch_accel_crc32()` | Inline software CRC-32 (`0xEDB88320u`; 64-byte nibble LUT when `CRC32_FAST=1`) |
+| `accel_crc32` | `uint32_t accel_crc32(uint32_t seed, const void *data, size_t bytes)` | `HAS_CRC=1` -> `arch_accel_crc32()` | Inline software CRC-32 (`0xEDB88320u`; 64-byte nibble LUT when `CRC32_FAST=1`, 1 KiB byte LUT when `CRC32_FAST=2`) |
 | `accel_copy` | `void accel_copy(void *dst, const void *src, size_t bytes)` | `HAS_DMA=1` -> `arch_accel_copy()` | `__builtin_memcpy` |
 | `accel_dot_i16` | `int32_t accel_dot_i16(const int16_t *a, const int16_t *b, size_t count)` | `HAS_DSP=1 && TARGET_ARMV7EM=1` -> ARM `smlad` | Scalar `int32_t` multiply-accumulate |
 
