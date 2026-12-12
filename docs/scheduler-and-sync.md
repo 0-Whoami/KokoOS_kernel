@@ -8,6 +8,13 @@ A [priority](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#pri
 
 A [mutex](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#mutex) lets one task at a time use shared data. A [condition variable](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#condition-variable) lets a task wait for a change.
 
+<figure>
+  <img src="https://raw.githubusercontent.com/0-Whoami/KokoOS/master/docs/assets/kernel-task-lifecycle.svg"
+       alt="Task states: unused, ready, running, blocked, sleeping, and dead, with transitions for create, schedule, wait, sleep, wake, exit, join, and detach."
+       width="720">
+  <figcaption>Task states and the operations that move tasks between them.</figcaption>
+</figure>
+
 ## Walkthrough
 
 1. Creating a task assigns a slot and adds the task to the tail of its [ready queue](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#ready-queue).
