@@ -1,43 +1,64 @@
 <img style="width:100%" src="./docs/name.svg" alt="Koko">
 
 <p align="center">
-  A minimal, deterministic RTOS kernel for resource-constrained devices.<br>
-  Used as the core submodule in <a href="https://github.com/0-Whoami/KokoOS">KokoOS</a><br>
+  A small, deterministic <a href="https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#rtos">RTOS</a>
+  <a href="https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#kernel">kernel</a> for
+  resource-constrained devices.<br>
+  Used as the core <a href="https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#submodule">submodule</a>
+  in <a href="https://github.com/0-Whoami/KokoOS">KokoOS</a><br>
   <a href="./docs/architecture.md">Architecture</a> ·
   <a href="./docs/scheduler-and-sync.md">Scheduler &amp; Sync</a> ·
-  <a href="./docs/arch-porting.md">Arch Porting</a>
+  <a href="./docs/arch-porting.md">Architecture Porting</a>
 </p>
 
-## Highlights
+## Mental model
 
-- **Standalone & Zero-Dependency**: `kernel/` never includes OS-layer (`fs/`, `drivers/`, `init/`, `usr/include/`) or application headers. Verify it anytime with `make test` from the KokoOS root.
-- **O(1) Priority Bitmap Scheduler**: Up to `MAX_PRIORITIES` (`<= 32`) levels with `arch_count_trailing_zeros32()`, O(1) bitmask slot allocation (`MAX_TASKS <= 32`), optional round-robin (`SCHED_ROUND_ROBIN`, `SCHED_RR_TICKS`), no-switch fast-path, and absolute `wake_tick`-sorted sleep.
-- **Zero-Unused-Overhead Memory Model**: `task_slots[MAX_TASKS]` (`MAX_TASKS <= 254`, `uint8_t` slot indices) pairs with static caller-supplied TCBs (`sched_task_create_static()`, `TASK_STACK_ALIGN`, `TASK_STACK_DEFINE()`, `TASK_DEFINE()`), a dedicated `idle_stack[IDLE_STACK_SIZE]`, and an opt-in dynamic pool (`MAX_DYNAMIC_TASKS`, `0` = `0` bytes `.bss`)—zero `malloc`.
-- **Compact POSIX Threads & Sync**: 5-byte `pthread_mutex_t` (`MUTEX_DEFINE()`, optional `MUTEX_PRIORITY_INHERIT`), 2-byte `pthread_cond_t` (`COND_DEFINE()`, `ENABLE_CONDVAR`), `pthread_create`/`join`/`detach` (`ENABLE_TASK_JOIN`), and per-task `errno` (`ENABLE_TASK_ERRNO`).
-- **Low-Latency ARMv7E-M & Stack Protection**: `arch_irq_lock()`, `arch_irq_unlock()`, `arch_yield()`, and `arch_tick_now()` inline via `arch_inline.h` (`BASEPRI` = `KERNEL_IRQ_PRIO` for zero-latency high-priority ISRs), with an inline assembly `PendSV_Handler` swap when `!(HAS_MPU || ENABLE_STACK_GUARD)`, plus opt-in `0xA5A55A5Au` stack canary checks (`ENABLE_STACK_GUARD`) and region-7 32-byte MPU stack guards (`HAS_MPU`).
-- **Compile-Time Hardware Acceleration**: `include/accel.h` resolves `HAS_CRC` (or `CRC32_FAST=1` nibble / `CRC32_FAST=2` 256-entry byte LUT), `HAS_DMA`, and `HAS_DSP` at compile time with zero runtime overhead.
+The kernel lets small programs take turns using one CPU. It also provides a [mutex](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#mutex) and [condition variables](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#condition-variable) so [tasks](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#task) can coordinate.
 
-## Layout
+It can run on its own or as part of KokoOS.
+
+## Walkthrough
+
+The [architecture guide](./docs/architecture.md) describes the kernel's task storage and its boundary with CPU-specific code. The [scheduler](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#scheduler) is described in the [scheduler and synchronization guide](./docs/scheduler-and-sync.md), which explains task selection, sleeps, joins, mutexes, and condition variables. The [porting guide](./docs/arch-porting.md) lists the functions a CPU backend must provide.
+
+The parent KokoOS [architecture chapter](https://github.com/0-Whoami/KokoOS/blob/master/docs/internals/Architecture.md) covers the whole operating system, including its layers, boot flow, [linker sections](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#linker-section), and system-wide memory layout. This kernel documentation focuses on behavior inside the submodule and remains readable without that chapter.
+
+## Exact specification
+
+<details>
+<summary>Kernel features, layout, and build commands</summary>
+
+### Features
+
+- **[Priority](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#priority) [scheduler](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#scheduler):** A 32-bit [ready-queue bitmap](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#ready-queue) selects among up to `MAX_PRIORITIES` levels. User [task slots](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#task-slot) use a bitmask when `MAX_TASKS <= 32`. Equal-priority rotation is controlled by `SCHED_ROUND_ROBIN` and `SCHED_RR_TICKS`.
+- **Preallocated task storage:** `task_slots[MAX_TASKS]` indexes active tasks. [Static allocation](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#static-allocation) uses caller-supplied [TCBs](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#tcb) and stack storage. The optional [dynamic task pool](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#dynamic-task-pool) supplies dynamic TCBs and default stacks; a value of `0` omits both arrays.
+- **Thread and synchronization APIs:** `pthread_create` uses the dynamic task pool; task joining is controlled by `ENABLE_TASK_JOIN`. Condition-variable functions are compiled when `ENABLE_CONDVAR` is non-zero. `MUTEX_PRIORITY_INHERIT` controls [priority inheritance](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#priority-inheritance).
+- **CPU backends:** The [architecture backend](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#architecture-backend) in `arch/host/` supports standalone host tests. `arch/arm/armv7em/` supports [ARMv7E-M](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#armv7e-m), with optional [FPU](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#fpu) stacking, [MPU](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#mpu) stack protection, and [stack guards](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#stack-guard).
+- **[Compile-time](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#compile-time) acceleration:** `include/accel.h` selects [CRC-32](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#crc-32), memory-copy, and signed 16-bit dot-product implementations from `HAS_CRC`, [DMA](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#dma), [DSP](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#dsp), and `CRC32_FAST`.
+
+### Layout
 
 | Path | Purpose |
-|------|---------|
+|---|---|
 | `arch/` | CPU backends (`host/`, `arm/armv7em/`) |
-| `include/` | Public kernel headers (`arch.h`, `accel.h`, `sched.h`, `pthread.h`, `errno.h`, `config_defaults.h`) |
-| `src/` | Core implementation (`sched.c`, `pthread.c`) |
-| `tests/` | Standalone verification suite (`test_kernel.c`, `bench_kernel.c`) |
-| `docs/` | Kernel architecture, scheduler, and porting specifications |
+| `include/` | Public kernel and architecture headers |
+| `src/` | Scheduler and thread/synchronization implementations |
+| `tests/` | Host verification and benchmark programs |
+| `docs/` | Kernel architecture, scheduler, and porting guides |
 
-## Build & Test
+### Build and test
 
-From the KokoOS root:
+Run these commands from the KokoOS repository root:
 
 ```sh
-# Run standalone kernel unit tests on Linux host
+# Standalone kernel tests on the Linux host
 make test
 
-# Cross-build the full OS for ARMv7E-M (requires arm-none-eabi-gcc)
+# Cross-build KokoOS for ARMv7E-M (requires arm-none-eabi-gcc)
 make ARCH=arm
 
-# Generate Doxygen API & internal reference HTML (requires doxygen)
+# Generate Doxygen API and internal-reference HTML (requires doxygen)
 make docs
 ```
+
+</details>

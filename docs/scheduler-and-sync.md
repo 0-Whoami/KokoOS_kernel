@@ -1,116 +1,150 @@
-# Scheduler & Synchronization
+# Scheduler and Synchronization
 
-This document specifies the task scheduler (`include/sched.h`, `src/sched.c`) and POSIX synchronization layer (`include/pthread.h`, `src/pthread.c`).
+## Mental model
 
-### Mental Model
+The [scheduler](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#scheduler) keeps each [task](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#task) in a line until it can run.
 
-Every task, wait queue, and synchronization primitive communicates through **1-byte slot indices** (`uint8_t`, `TASK_NONE = 0xFFu`) into `task_slots[MAX_TASKS]`. Because queue links, mutex ownership, condvar wait queues, and joiners use `uint8_t` indices rather than pointers—and `task_t` overlaps `exit_value` with `wake_tick` in an anonymous `union`—`task_t` stays compact (20 bytes on 32-bit ARMv7E-M, 32 bytes on 64-bit host with join/errno/priority-inheritance enabled and `ENABLE_STACK_GUARD=0, HAS_MPU=0`; +4 bytes on 32-bit / +8 bytes on 64-bit when `ENABLE_STACK_GUARD || HAS_MPU`), `pthread_mutex_t` is 5 bytes, and `pthread_cond_t` is 2 bytes—while still supporting O(1) scheduling, O(1) bitmask slot allocation (`MAX_TASKS <= 32`), and priority inheritance.
+A [priority](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#priority) number says which line goes first; the smallest number runs first.
 
----
+A [mutex](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#mutex) lets one task at a time use shared data. A [condition variable](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#condition-variable) lets a task wait for a change.
 
-## 1. Compact `task_t` & O(1) Priority Bitmap Scheduler (`include/sched.h`, `src/sched.c`)
+## Walkthrough
 
-- **Priority range**: `0` is the **highest** priority; `MAX_PRIORITIES - 1` (`IDLE_PRIORITY`) is reserved for the idle task (slot `0`).
-- **Ready bitmap**: `ready_mask` is a 32-bit word where bit `p` (`0..MAX_PRIORITIES - 2`) indicates at least one `TASK_READY` user task at priority `p`. `idle_task` is kept out of `ready_mask` and selected directly when `ready_mask == 0u`. `arch_count_trailing_zeros32(ready_mask)` finds the highest-priority non-empty queue in a single instruction (`rbit`/`clz` on ARMv7E-M, `tzcnt`/`bsf` on x86_64) with at most one CTZ per reschedule.
-- **Task states (`task_state_t`)**: `TASK_UNUSED` (`0`), `TASK_READY`, `TASK_RUNNING`, `TASK_BLOCKED`, `TASK_SLEEPING`, `TASK_DEAD`.
-- **Internal flags (`uint8_t flags`)**: `TASK_FLAG_DETACHED` (`0x01u`), `TASK_FLAG_STATIC` (`0x02u`).
-- **Round-robin (`SCHED_ROUND_ROBIN=1`, `SCHED_RR_TICKS`)**: The currently running task is dequeued from its ready list; on yield or every `SCHED_RR_TICKS` ticks when an equal-priority peer is ready, it is appended to the tail of its priority queue.
-- **No-switch fast-path**: `sched_reschedule_locked()` returns immediately without touching ready queues if the running task remains strictly highest-priority.
-- **Tickless sleep**: Sleeping tasks sit in a doubly-linked sorted list (`sleep_head` using `uint8_t` `next`/`prev` indices) ordered by ascending absolute `wake_tick` (`sched_tick_count + ticks`). `sched_tick_count` is shared across kernel and HAL. On `TARGET_HOST`, the idle task computes `wait_ticks` until the next wake deadline and passes it to `arch_idle_sleep(wait_ticks)`.
+1. Creating a task assigns a slot and adds the task to the tail of its [ready queue](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#ready-queue).
+2. The scheduler chooses the lowest-numbered non-empty priority by finding the lowest set bit in `ready_mask`.
+3. A running task may yield, sleep until a [tick](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#tick) deadline, or block on a join or synchronization [wait queue](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#wait-queue).
+4. A wake operation puts the task back on its priority queue. If it has higher priority than the running task, the scheduler may switch to it.
+5. A mutex waiter rechecks the lock after waking. A condition-variable waiter reacquires its mutex before `pthread_cond_wait()` returns.
 
-### `task_t` Layout (`include/sched.h`)
+## Exact specification
 
-`entry`, `arg`, and `stack_bytes` are not stored in `task_t` (`arch_stack_init()` places `entry`, `arg`, and `on_exit = sched_task_exit` directly in the initial execution frame), `stack_base` is included only when `ENABLE_STACK_GUARD || HAS_MPU`, `stack_ptr` is fixed at offset `0` (`_Static_assert(offsetof(task_t, stack_ptr) == 0)` in `src/sched.c`) for the ARM `PendSV_Handler` inline fast-path, and `exit_value` (`TASK_DEAD`) overlaps `wake_tick` (`TASK_SLEEPING`) via an anonymous `union` when `ENABLE_TASK_JOIN=1`:
+The implementation is in `src/sched.c` and `src/pthread.c`. Public declarations and feature gates are in `include/sched.h` and `include/pthread.h`.
+
+<details>
+<summary>Scheduler policy, task APIs, and synchronization contracts</summary>
+
+### [Task slots](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#task-slot), priorities, and state
+
+- `TASK_NONE` is `0xFFu`. `MAX_TASKS` is constrained to `2..254`, so valid slots fit in an 8-bit index and `0xFF` remains a sentinel.
+- Slot `0` is the [idle task](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#idle-task). User-task IDs are `1..MAX_TASKS-1`.
+- Priority `0` is highest. User priorities are `0..MAX_PRIORITIES-2`; `MAX_PRIORITIES-1` is reserved for idle.
+- `task_state_t` defines `TASK_UNUSED`, `TASK_READY`, `TASK_RUNNING`, `TASK_BLOCKED`, `TASK_SLEEPING`, and `TASK_DEAD`.
+- With `MAX_TASKS <= 32`, `free_slots_mask` selects a free slot by a trailing-zero count. With larger values, `alloc_task_slot()` scans the slots.
+
+### Ready queues and scheduling
+
+Each user priority has a doubly linked FIFO ready queue. `ready_mask` has bit `p` set exactly when priority `p` has a ready user task. The scheduler chooses the lowest set bit with `arch_count_trailing_zeros32()`. The idle task is not in this bitmap; it runs when no user task is ready.
+
+When [round-robin scheduling](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#round-robin-scheduling) is enabled, equal-priority tasks rotate on `sched_yield()` and on ticks according to `SCHED_RR_TICKS`. With the default slice of `1`, rotation can occur each tick. With round-robin disabled, an equal-priority ready task does not preempt the current task on a tick.
+
+`sched_reschedule_locked()` has a no-switch path when the running task remains strictly higher priority than all ready tasks. The scheduler holds the architecture [IRQ](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#irq) lock while it updates queues. A call to `sched_wait_enqueue()` requires the caller to hold that lock and passes the saved key so the lock is restored after the task wakes.
+
+### Sleep and wake
+
+Sleeping tasks are kept in a doubly linked [sleep list](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#sleep-list) ordered by ascending absolute `wake_tick`. `sched_sleep_ticks(ticks)` inserts the running task at `sched_tick_count + ticks`; `ticks == 0` calls `sched_yield()`. The 32-bit tick comparison is wrap-aware for deadlines less than `2^31` ticks apart.
+
+On interrupt-driven targets, `sched_tick_isr()` increments `sched_tick_count` and moves due sleepers to their ready queues. On `TARGET_HOST`, `sync_ticks()` polls `arch_tick_now()`. When no task is ready, the host idle task sleeps until the earliest deadline or a default wait of `10` ticks. The ARM idle backend executes `wfi` and wakes on the next interrupt.
+
+### Task API
+
+The public signatures below are declared in `include/sched.h`.
 
 ```c
-#define TASK_NONE        0xFFu
-#define TASK_STACK_ALIGN 16u /* 32u when HAS_MPU=1 */
-
-typedef struct task {
-    uint32_t     *stack_ptr;
-#if ENABLE_STACK_GUARD || HAS_MPU
-    void         *stack_base;
-#endif
-#if ENABLE_TASK_JOIN
-    union {
-        void     *exit_value;
-        uint32_t  wake_tick;
-    };
-#else
-    uint32_t      wake_tick;
-#endif
-#if ENABLE_TASK_ERRNO
-    int           task_errno;
-#endif
-    uint8_t       id;
-    uint8_t       priority;
-#if MUTEX_PRIORITY_INHERIT
-    uint8_t       base_priority;
-#endif
-    uint8_t       state;
-    uint8_t       flags;
-    uint8_t       next;
-    uint8_t       prev;
-#if ENABLE_TASK_JOIN
-    uint8_t       joiner;
-#endif
-} task_t;
+void sched_init(void);
+void sched_start(void);
+int sched_task_create(uint16_t *out_id, void *stack_addr, size_t stack_bytes,
+                      uint8_t priority, uint8_t detached,
+                      void *(*entry)(void *), void *arg);
+int sched_task_create_static(task_t *tcb, void *stack_addr, size_t stack_bytes,
+                             uint8_t priority, uint8_t detached,
+                             void *(*entry)(void *), void *arg, uint16_t *out_id);
+_Noreturn void sched_task_exit(void *exit_value);
+int sched_task_join(uint16_t id, void **out_value);
+int sched_task_detach(uint16_t id);
+void sched_yield(void);
+void sched_sleep_ticks(uint32_t ticks);
+task_t *sched_task(uint8_t id);
+void sched_wait_enqueue(uint8_t *head, uint8_t *tail, uint32_t irq_key);
+int sched_wait_wake_one_nosched(uint8_t *head, uint8_t *tail);
+int sched_wait_wake_one(uint8_t *head, uint8_t *tail);
+int sched_wait_wake_all(uint8_t *head, uint8_t *tail);
+void sched_set_priority(task_t *task, uint8_t priority);
+void sched_tick_isr(void);
 ```
 
-### Static Allocation Macros (`include/sched.h`)
+| Function | Contract |
+|---|---|
+| `sched_init()` | Calls `arch_init()`, clears queues and slots, initializes dynamic [TCBs](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#tcb) if enabled, and creates the idle task at slot `0`. |
+| `sched_start()` | Starts the highest-priority ready task, or idle if none is ready. It returns on host after all user tasks exit and sleepers are gone. |
+| `sched_task_create_static(tcb, stack, bytes, priority, detached, entry, arg, out_id)` | Uses caller-owned TCB and stack. Requires non-`NULL` TCB, stack, and entry; stack size at least `512`; a user priority; and 32-byte stack alignment when `HAS_MPU`. Returns `EINVAL` for invalid input and `EAGAIN` if no user slot is free. |
+| `sched_task_create(out_id, stack, bytes, priority, detached, entry, arg)` | Uses the [dynamic task pool](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#dynamic-task-pool) and, if `stack == NULL`, its paired default stack. With the pool enabled, invalid input returns `EINVAL` and an exhausted pool or slots return `EAGAIN`. With the pool disabled, it always returns `EAGAIN`. |
+| `sched_task(id)` | Returns the slot's TCB pointer, or `NULL` when `id >= MAX_TASKS` or the slot is vacant. |
+| `sched_yield()` | Asks the scheduler to reschedule. An equal-priority peer rotates in only when `SCHED_ROUND_ROBIN` is enabled. |
+| `sched_sleep_ticks(ticks)` | Sleeps for at least the requested ticks; `0` yields instead. |
+| `sched_task_exit(value)` | Never returns. Joinable tasks become `TASK_DEAD` when joining is enabled; detached tasks or tasks with joining disabled have their slots reclaimed. |
+| `sched_task_join(id, out)` | Waits for a joinable task and reclaims its slot. Returns `ENOSYS` when joining is disabled and `EINVAL` for invalid, self, detached, or already-joined targets. |
+| `sched_task_detach(id)` | Marks a task detached or reclaims an exited task. Returns `EBUSY` if a joiner is already waiting. |
 
-- `TASK_STACK_ALIGN` — Required stack buffer alignment (`32u` when `HAS_MPU=1`, else `16u`).
-- `TASK_STACK_DEFINE(name, bytes)` — Declares `uint8_t name[(bytes)] __attribute__((aligned(TASK_STACK_ALIGN)))`.
-- `TASK_DEFINE(name, stack_bytes)` — Enforces `stack_bytes >= 512u` at compile time and defines `static task_t <name>_tcb` and `static TASK_STACK_DEFINE(<name>_stack, stack_bytes)` for `sched_task_create_static()`.
+User [task slots](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#task-slot) are not the same as dynamic TCBs. [Static allocation](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#static-allocation) can still use a slot when `MAX_DYNAMIC_TASKS` is `0`.
 
-### Core Scheduler API (`include/sched.h`)
+### Wait queues
 
-| Function | Signature / Behavior |
-|----------|----------------------|
-| `sched_init()` | `void sched_init(void)` — Clears `task_slots[MAX_TASKS]`, `dyn_tasks[]` (if `MAX_DYNAMIC_TASKS > 0`), and creates `idle_task` at slot `0` with `idle_stack[IDLE_STACK_SIZE]`. |
-| `sched_start()` | `void sched_start(void)` — Starts the highest-priority ready task (returns on host once all user tasks exit). |
-| `sched_task_create_static(...)` | `int sched_task_create_static(task_t *tcb, void *stack_addr, size_t stack_bytes, uint8_t priority, uint8_t detached, void *(*entry)(void *), void *arg, uint16_t *out_id)` — Validates `tcb`, `stack_addr` (plus 32-byte alignment when `HAS_MPU=1`), `stack_bytes >= 512`, `entry`, `priority < MAX_PRIORITIES - 1` (`EINVAL`), allocates a slot in `task_slots[]` (`EAGAIN` if full), sets `TASK_FLAG_STATIC`, initializes stack, and readies task. |
-| `sched_task_create(...)` | `int sched_task_create(uint16_t *out_id, void *stack_addr, size_t stack_bytes, uint8_t priority, uint8_t detached, void *(*entry)(void *), void *arg)` — Allocates from `dyn_tasks[MAX_DYNAMIC_TASKS]` (and `default_stacks[dyn_idx]` if `stack_addr == NULL`; validates `stack_bytes >= 512` and 32-byte alignment when `HAS_MPU=1` and `stack_addr != NULL`). Returns `EAGAIN` immediately when `MAX_DYNAMIC_TASKS == 0`. |
-| `sched_task(id)` | `task_t *sched_task(uint8_t id)` — Returns `task_slots[id]` if `id < MAX_TASKS`, else `NULL`. |
-| `sched_current()` | `static inline task_t *sched_current(void)` — Returns `sched_current_task` (`NULL` before `sched_start()`). |
-| `sched_task_exit(val)` | `_Noreturn void sched_task_exit(void *exit_value)` — Reclaims slot immediately if `TASK_FLAG_DETACHED` (or `ENABLE_TASK_JOIN=0`), else stores `exit_value`, marks `TASK_DEAD`, and wakes `joiner`. |
-| `sched_task_join(id, out)` | `int sched_task_join(uint16_t id, void **out_value)` — Joins non-detached task `id` and frees its slot (returns `ENOSYS` when `ENABLE_TASK_JOIN=0`, `EINVAL` on invalid/detached/duplicate join). |
-| `sched_task_detach(id)` | `int sched_task_detach(uint16_t id)` — Marks task `id` detached (or reclaims slot immediately if already `TASK_DEAD` and `ENABLE_TASK_JOIN=1`; returns `EBUSY` if a joiner is already waiting). |
-| `sched_yield()` / `sched_sleep_ticks(ticks)` | Yields CPU or inserts task into ascending absolute `wake_tick`-sorted `sleep_head` list (`ticks == 0` yields). |
-| `sched_wait_enqueue(head, tail, key)` | `void sched_wait_enqueue(uint8_t *head, uint8_t *tail, uint32_t irq_key)` — Blocks current task on a `uint8_t`-indexed wait queue and releases `irq_key` (caller must hold `arch_irq_lock()`). |
-| `sched_wait_wake_one` / `sched_wait_wake_one_nosched` / `sched_wait_wake_all` | `int sched_wait_wake_one(uint8_t *head, uint8_t *tail)` / `int sched_wait_wake_one_nosched(...)` / `int sched_wait_wake_all(...)` — Wakes one (with or without immediate reschedule) or all waiting tasks and reschedules if a higher-priority task becomes ready. |
-| `sched_set_priority(task, prio)` | `void sched_set_priority(task_t *task, uint8_t priority)` — Adjusts task priority (used for mutex priority inheritance). |
-| `arch_prepare_next_task(sp)` | `uint32_t *arch_prepare_next_task(uint32_t *current_sp)` — Saves `current_sp`, promotes `sched_pending_next_task`, updates MPU region 7 (`#if HAS_MPU && TARGET_ARMV7EM`), checks stack canary (`#if ENABLE_STACK_GUARD`), and returns incoming `stack_ptr`. |
-| `sched_on_stack_overflow(task)` | `void sched_on_stack_overflow(task_t *task)` — (`#if ENABLE_STACK_GUARD`) Weak hook invoked on canary failure (`__builtin_trap()` on `TARGET_HOST`, `arch_stop_scheduler()` otherwise). |
+Wait queues store FIFO task-slot indices in the `next` and `prev` fields of each `task_t`.
 
----
+- `sched_wait_enqueue(head, tail, key)` appends the current task, marks it `TASK_BLOCKED`, reschedules, then restores `key` when the task runs again. The caller must hold `arch_irq_lock()`.
+- `sched_wait_wake_one(head, tail)` wakes one task and reschedules if that task has higher priority than the current task. It returns `1` when a task was woken and `0` for an empty queue.
+- `sched_wait_wake_one_nosched(head, tail)` wakes one without rescheduling. It returns `1` only when the woken task has strictly higher priority than the current task.
+- `sched_wait_wake_all(head, tail)` wakes every task and reschedules if needed. It returns the number of tasks woken.
 
-## 2. Compact POSIX Threads, Mutexes & Condvars (`include/pthread.h`, `src/pthread.c`)
+The wake helpers that manipulate queues require the IRQ lock, or execution within an interrupt-masked handler.
 
-- **`pthread_t`**: `uint16_t` holding the `task_slots[]` slot index (`1..MAX_TASKS-1` for user tasks). All `pthread_*` functions return `0` on success or a **positive** `errno` code (`EINVAL`, `EBUSY`, `EPERM`, `EAGAIN`, `ENOSYS`).
-- **Compact `pthread_mutex_t` (5 bytes)**:
-  ```c
-  typedef struct {
-      uint8_t owner;
-      uint8_t wait_head;
-      uint8_t wait_tail;
-      uint8_t locked;
-      uint8_t type;
-  } pthread_mutex_t;
+### POSIX-style thread and mutex API
 
-  #define PTHREAD_MUTEX_INITIALIZER { 0xFFu, 0xFFu, 0xFFu, 0u, 0u }
-  #define MUTEX_DEFINE(name) pthread_mutex_t name = PTHREAD_MUTEX_INITIALIZER
-  ```
-  When `MUTEX_PRIORITY_INHERIT=1`, `pthread_mutex_lock()` temporarily boosts a lower-priority owner to the waiter's priority and `pthread_mutex_unlock()` restores `base_priority`.
-- **Compact `pthread_cond_t` (2 bytes, gated by `ENABLE_CONDVAR=1`)**:
-  ```c
-  typedef struct {
-      uint8_t wait_head;
-      uint8_t wait_tail;
-  } pthread_cond_t;
+The relevant `pthread_*` declarations are in `include/pthread.h`.
 
-  #define PTHREAD_COND_INITIALIZER { 0xFFu, 0xFFu }
-  #define COND_DEFINE(name) pthread_cond_t name = PTHREAD_COND_INITIALIZER
-  ```
-  `pthread_cond_wait()` atomically unlocks `mutex`, blocks on the condvar wait queue, and re-acquires `mutex` before returning.
-- **Per-task `errno` (`include/errno.h`)**: `errno` expands to `(*errno_location())`, pointing to `current_task->task_errno` when `ENABLE_TASK_ERRNO=1` (or `&boot_errno` before `sched_start()` / when `ENABLE_TASK_ERRNO=0`).
+| Signature | Behavior and errors |
+|---|---|
+| `int pthread_attr_init(pthread_attr_t *attr)` | Sets default stack size, priority, and joinable state; `EINVAL` for `NULL`. |
+| `int pthread_attr_destroy(pthread_attr_t *attr)` | Returns `EINVAL` for `NULL`, otherwise `0`. |
+| `int pthread_attr_setstack(pthread_attr_t *attr, void *stack_addr, size_t stack_size)` | Sets caller-owned stack; `EINVAL` for `NULL` input or size below `512`. |
+| `int pthread_attr_setstacksize(pthread_attr_t *attr, size_t stack_size)` | Sets stack size; `EINVAL` for `NULL` attributes or size below `512`. |
+| `int pthread_attr_setdetachstate(pthread_attr_t *attr, int detachstate)` | Accepts `PTHREAD_CREATE_JOINABLE` or `PTHREAD_CREATE_DETACHED`; otherwise `EINVAL`. |
+| `int pthread_attr_setpriority(pthread_attr_t *attr, uint8_t priority)` | Accepts priorities below `MAX_PRIORITIES - 1`; otherwise `EINVAL`. |
+| `int pthread_create(pthread_t *restrict thread, const pthread_attr_t *restrict attr, void *(*start_routine)(void *), void *restrict arg)` | Creates a task; `EINVAL` for a `NULL` thread or start routine, with task-creation errors propagated. |
+| `_Noreturn void pthread_exit(void *retval)` | Exits the calling thread and passes `retval` to a joiner. |
+| `int pthread_join(pthread_t thread, void **retval)` | Waits and reclaims the target; returns `ENOSYS` when `ENABLE_TASK_JOIN == 0`. |
+| `int pthread_detach(pthread_t thread)` | Marks the thread detached or reclaims an exited thread; may return `EINVAL` or `EBUSY`. |
+| `pthread_t pthread_self(void)` | Returns the current task slot ID, or `0` before scheduling or in idle context. |
+| `int pthread_yield(void)` | Calls `sched_yield()` and returns `0`. |
+
+`pthread_t` is `uint16_t` and stores a user task slot ID. The [POSIX](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#posix)-style `pthread_*` functions that return status use `0` for success and positive error codes such as `EINVAL`, `EBUSY`, `EPERM`, `EAGAIN`, and `ENOSYS`.
+
+`pthread_create()` delegates to `sched_task_create()`. If its attributes pointer is `NULL`, the default stack size is `DEFAULT_STACK_SIZE`, the thread is joinable, and its priority is `16` when `MAX_PRIORITIES > 17` or `MAX_PRIORITIES / 2` otherwise.
+
+`pthread_mutex_t` is a five-byte object containing the owner slot, FIFO waiter head and tail, lock state, and type. `PTHREAD_MUTEX_INITIALIZER` and `MUTEX_DEFINE(name)` initialize an unlocked mutex. `pthread_mutex_lock()` blocks while held; `pthread_mutex_trylock()` returns `EBUSY` if held. `pthread_mutex_unlock()` returns `EPERM` if the caller does not own the locked mutex.
+
+| Signature | Behavior and errors |
+|---|---|
+| `int pthread_mutex_init(pthread_mutex_t *restrict mutex, const pthread_mutexattr_t *restrict attr)` | Initializes the mutex and copies `attr->type` when non-`NULL`; `EINVAL` for a `NULL` mutex. |
+| `int pthread_mutex_destroy(pthread_mutex_t *mutex)` | Returns `EBUSY` if locked, `EINVAL` for `NULL`, else `0`. |
+| `int pthread_mutex_lock(pthread_mutex_t *mutex)` | Locks or blocks; `EINVAL` for `NULL`. |
+| `int pthread_mutex_trylock(pthread_mutex_t *mutex)` | Does not block; returns `EBUSY` if already locked or `EINVAL` for `NULL`. |
+| `int pthread_mutex_unlock(pthread_mutex_t *mutex)` | Unlocks; returns `EPERM` if unlocked or owned by another task, `EINVAL` for `NULL`. |
+
+When [priority inheritance](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#priority-inheritance) is enabled with `MUTEX_PRIORITY_INHERIT`, a higher-priority waiter temporarily raises the owner's effective priority. Unlock restores the owner's `base_priority` and wakes one waiter.
+
+### Condition variables and task-local errno
+
+When `ENABLE_CONDVAR` is non-zero, `pthread_cond_t` contains two waiter indices and is two bytes. `PTHREAD_COND_INITIALIZER` and `COND_DEFINE(name)` create an empty condition variable. `pthread_cond_wait()` releases the mutex, queues the task on the condition variable, then reacquires the mutex before returning. `pthread_cond_signal()` wakes one waiter; `pthread_cond_broadcast()` wakes all waiters. Destroying a condition variable with waiters returns `EBUSY`.
+
+| Signature | Behavior and errors |
+|---|---|
+| `int pthread_cond_init(pthread_cond_t *restrict cond, const pthread_condattr_t *restrict attr)` | Initializes an empty condition variable; ignores `attr` and returns `EINVAL` for a `NULL` condition variable. |
+| `int pthread_cond_destroy(pthread_cond_t *cond)` | Returns `EBUSY` when waiters remain, `EINVAL` for `NULL`, else `0`. |
+| `int pthread_cond_wait(pthread_cond_t *restrict cond, pthread_mutex_t *restrict mutex)` | Releases the owned mutex, waits, then reacquires it; `EINVAL` for `NULL` and `EPERM` when the mutex is not owned. |
+| `int pthread_cond_signal(pthread_cond_t *cond)` | Wakes one waiter; returns `EINVAL` for `NULL`. |
+| `int pthread_cond_broadcast(pthread_cond_t *cond)` | Wakes all waiters; returns `EINVAL` for `NULL`. |
+
+When `ENABLE_TASK_ERRNO` is non-zero, [`errno`](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#errno) through `errno_location()` resolves to the current task's `task_errno` after scheduling starts and the shared boot slot before that. When the option is zero, all callers use the shared boot slot.
+
+</details>
