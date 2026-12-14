@@ -108,8 +108,9 @@ make ARCH=arm
 make docs
 ```
 
-`make test` and `make bench` require the host target. `make ARCH=arm` creates
-the ARM image. `make docs` runs Doxygen.
+`make test` and `make bench` require the host target. The benchmark exercises
+kernel components only. `make ARCH=arm` creates the ARM image. `make docs`
+runs Doxygen.
 
 ## Documentation
 
