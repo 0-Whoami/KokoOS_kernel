@@ -1,64 +1,119 @@
-<img style="width:100%" src="./docs/name.svg" alt="Koko">
+# KokoOS kernel
 
-<p align="center">
-  A small, deterministic <a href="https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#rtos">RTOS</a>
-  <a href="https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#kernel">kernel</a> for
-  resource-constrained devices.<br>
-  Used as the core <a href="https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#submodule">submodule</a>
-  in <a href="https://github.com/0-Whoami/KokoOS">KokoOS</a><br>
-  <a href="./docs/architecture.md">Architecture</a> ·
-  <a href="./docs/scheduler-and-sync.md">Scheduler &amp; Sync</a> ·
-  <a href="./docs/arch-porting.md">Architecture Porting</a>
-</p>
+The KokoOS kernel is a fixed-memory, priority-preemptive scheduler with
+thread-style APIs, mutexes, condition variables, task-local errno, and a
+CPU architecture interface.
 
-## Mental model
+It can build as part of KokoOS or independently for host tests. It does not
+provide filesystem, device, application, or heap services.
 
-The kernel lets small programs take turns using one CPU. It also provides a [mutex](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#mutex) and [condition variables](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#condition-variable) so [tasks](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#task) can coordinate.
+## Design
 
-It can run on its own or as part of KokoOS.
+The kernel owns task slots, TCBs, stacks, ready queues, sleep state, wait
+queues, and the tick clock. It uses compile-time arrays or caller-owned
+storage. It does not call `malloc` or `free`.
 
-## Walkthrough
+Priority zero is highest. User tasks occupy priorities below
+`MAX_PRIORITIES - 1`; the idle task owns the final priority. The ready queue
+bitmap selects the highest-priority runnable task in constant time.
 
-The [architecture guide](./docs/architecture.md) describes the kernel's task storage and its boundary with CPU-specific code. The [scheduler](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#scheduler) is described in the [scheduler and synchronization guide](./docs/scheduler-and-sync.md), which explains task selection, sleeps, joins, mutexes, and condition variables. The [porting guide](./docs/arch-porting.md) lists the functions a CPU backend must provide.
+The architecture backend supplies:
 
-The parent KokoOS [architecture chapter](https://github.com/0-Whoami/KokoOS/blob/master/docs/internals/Architecture.md) covers the whole operating system, including its layers, boot flow, [linker sections](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#linker-section), and system-wide memory layout. This kernel documentation focuses on behavior inside the submodule and remains readable without that chapter.
+- initial task frames;
+- context switching;
+- interrupt locking;
+- monotonic ticks;
+- idle wait;
+- optional stack guards and MPU support.
 
-## Exact specification
+## Components
 
-<details>
-<summary>Kernel features, layout, and build commands</summary>
-
-### Features
-
-- **[Priority](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#priority) [scheduler](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#scheduler):** A 32-bit [ready-queue bitmap](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#ready-queue) selects among up to `MAX_PRIORITIES` levels. User [task slots](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#task-slot) use a bitmask when `MAX_TASKS <= 32`. Equal-priority rotation is controlled by `SCHED_ROUND_ROBIN` and `SCHED_RR_TICKS`.
-- **Preallocated task storage:** `task_slots[MAX_TASKS]` indexes active tasks. [Static allocation](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#static-allocation) uses caller-supplied [TCBs](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#tcb) and stack storage. The optional [dynamic task pool](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#dynamic-task-pool) supplies dynamic TCBs and default stacks; a value of `0` omits both arrays.
-- **Thread and synchronization APIs:** `pthread_create` uses the dynamic task pool; task joining is controlled by `ENABLE_TASK_JOIN`. Condition-variable functions are compiled when `ENABLE_CONDVAR` is non-zero. `MUTEX_PRIORITY_INHERIT` controls [priority inheritance](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#priority-inheritance).
-- **CPU backends:** The [architecture backend](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#architecture-backend) in `arch/host/` supports standalone host tests. `arch/arm/armv7em/` supports [ARMv7E-M](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#armv7e-m), with optional [FPU](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#fpu) stacking, [MPU](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#mpu) stack protection, and [stack guards](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#stack-guard).
-- **[Compile-time](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#compile-time) acceleration:** `include/accel.h` selects [CRC-32](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#crc-32), memory-copy, and signed 16-bit dot-product implementations from `HAS_CRC`, [DMA](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#dma), [DSP](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#dsp), and `CRC32_FAST`.
-
-### Layout
-
-| Path | Purpose |
+| Path | Responsibility |
 |---|---|
-| `arch/` | CPU backends (`host/`, `arm/armv7em/`) |
-| `include/` | Public kernel and architecture headers |
-| `src/` | Scheduler and thread/synchronization implementations |
-| `tests/` | Host verification and benchmark programs |
-| `docs/` | Kernel architecture, scheduler, and porting guides |
+| `include/sched.h` | Task states, TCB fields, scheduler API |
+| `src/sched.c` | Task storage, queues, scheduling, sleep, join, and detach |
+| `include/pthread.h` | Thread, mutex, and condition-variable ABI |
+| `src/pthread.c` | Thread wrappers and synchronization implementation |
+| `include/arch.h` | Architecture contract |
+| `arch/host/` | POSIX fiber and monotonic-time backend |
+| `arch/arm/armv7em/` | ARM exception, PendSV, SysTick, FPU, and MPU backend |
+| `include/accel.h` | Compile-time hardware acceleration selection |
+| `tests/` | Host scheduler and synchronization tests |
 
-### Build and test
+## Task model
 
-Run these commands from the KokoOS repository root:
+A `task_t` contains the saved stack pointer, state, priority, queue links,
+optional errno, optional base priority, joiner, and exit or wake data.
+`task_slots[MAX_TASKS]` maps task IDs to active TCBs. Slot zero is reserved
+for the idle task.
+
+Task creation can use:
+
+- caller-owned TCB and stack storage;
+- a dynamic TCB and optional pooled default stack.
+
+A joinable task remains in `TASK_DEAD` until joined or detached. A detached
+task reclaims storage on exit. When join support is disabled, exit reclaims
+storage immediately and join returns `ENOSYS`.
+
+## Scheduling
+
+The scheduler maintains one FIFO ready queue per user priority. A task can
+be ready, running, blocked, sleeping, or dead.
+
+The main transitions are:
+
+- task creation creates `TASK_READY`;
+- scheduler selection changes it to `TASK_RUNNING`;
+- yield or preemption returns it to `TASK_READY`;
+- wait queues and join change it to `TASK_BLOCKED`;
+- sleep changes it to `TASK_SLEEPING`;
+- wake changes it back to `TASK_READY`;
+- exit changes it to `TASK_DEAD` or releases it.
+
+Equal-priority round-robin rotation is controlled by `SCHED_ROUND_ROBIN` and
+`SCHED_RR_TICKS`. A strictly higher-priority task can preempt the running task
+regardless of round-robin settings.
+
+## Synchronization
+
+Mutexes use task-slot FIFO wait queues and a lock owner. Locking rechecks
+ownership after wake because wakeup does not transfer ownership atomically.
+Optional priority inheritance temporarily raises the owner's effective
+priority and restores its base priority at unlock.
+
+Condition variables store no predicate or missed notification. Waiters
+release the mutex, block, and reacquire it before returning. Callers must
+check predicates in a loop while holding the mutex.
+
+## Architecture backends
+
+The host backend stores `ucontext_t` in each task stack and performs
+synchronous `swapcontext()` switches. It derives ticks from
+`CLOCK_MONOTONIC`.
+
+The ARMv7E-M backend builds exception frames, uses PSP in Thread mode,
+defers switches to PendSV, uses BASEPRI for critical sections, and advances
+ticks from SysTick. Optional FPU support saves S16-S31; optional MPU support
+programs a no-access stack guard.
+
+## Build and test
+
+Run from the parent KokoOS repository:
 
 ```sh
-# Standalone kernel tests on the Linux host
 make test
-
-# Cross-build KokoOS for ARMv7E-M (requires arm-none-eabi-gcc)
+make bench
 make ARCH=arm
-
-# Generate Doxygen API and internal-reference HTML (requires doxygen)
 make docs
 ```
 
-</details>
+`make test` and `make bench` require the host target. `make ARCH=arm` creates
+the ARM image. `make docs` runs Doxygen.
+
+## Documentation
+
+- [Kernel architecture](./docs/architecture.md)
+- [Scheduler and synchronization](./docs/scheduler-and-sync.md)
+- [Architecture porting](./docs/arch-porting.md)
+- [Parent KokoOS architecture](https://github.com/0-Whoami/KokoOS/blob/master/docs/internals/Architecture.md)

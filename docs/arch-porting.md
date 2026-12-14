@@ -1,32 +1,34 @@
-# Architecture Porting
+# Architecture porting
 
-## Mental model
+An architecture port supplies the CPU operations that the scheduler cannot
+implement independently. It creates initial task contexts, switches between
+contexts, protects scheduler data, advances time, and waits while idle.
 
-A CPU port teaches the [kernel](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#kernel) how to start a [task](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#task), pause it, and resume it.
+The interface is `include/arch.h`. The existing implementations are
+`arch/host/arch.c` and `arch/arm/armv7em/`. A new port must implement the
+same observable behavior, not merely provide matching function names.
 
-The CPU-specific code is an [architecture backend](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#architecture-backend). It also protects shared scheduler data during a [critical section](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#critical-section) and lets the processor wait when there is no work.
+## Port responsibilities
 
-The interface is declared in `include/arch.h`. The [ARMv7E-M](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#armv7e-m) inline functions are in `arch/arm/armv7em/arch_inline.h`; the host implementation is in `arch/host/arch.c`. A new [architecture backend](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#architecture-backend) must preserve the contracts below. The parent KokoOS [architecture chapter](https://github.com/0-Whoami/KokoOS/blob/master/docs/internals/Architecture.md) covers system boot and the OS-to-kernel boundary; this guide focuses on the CPU interface.
+A port is responsible for:
 
-## Walkthrough
+- initializing the target timer and interrupt state;
+- constructing a valid initial stack frame;
+- launching the first task;
+- saving and restoring task CPU state;
+- locking and unlocking scheduler-critical sections;
+- reporting monotonic ticks;
+- entering a safe idle wait;
+- stopping the scheduler;
+- optionally enforcing stack guards or an MPU;
+- optionally implementing hardware acceleration callbacks.
 
-1. `arch_init()` configures the target's timer and [interrupt](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#irq) state.
-2. `arch_stack_init()` builds the first saved context on the supplied task stack.
-3. `arch_start_first_task()` launches the first task. Later, the [context switch](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#context-switch) saves the outgoing task and restores the selected task.
-4. `arch_irq_lock()` and `arch_irq_unlock()` protect scheduler data while it is being changed.
-5. The timer advances kernel [ticks](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#tick). The [idle task](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#idle-task) calls `arch_idle_sleep()` when no user task is ready.
-6. Optional hooks add a [stack guard](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#stack-guard) or an [MPU](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#mpu) guard when their compile-time settings are enabled.
+The scheduler supplies the task lifecycle and queue policy. The architecture
+backend supplies execution-state mechanics and hardware-specific ordering.
 
-## Exact specification
+## Required interface
 
-The public signatures are in `include/arch.h`. ARMv7E-M implements `arch_switch_context()`, `arch_yield()`, `arch_irq_lock()`, `arch_irq_unlock()`, and `arch_tick_now()` as inline functions. Other backends provide the declared functions in their architecture source.
-
-<details>
-<summary>Required functions and target-specific behavior</summary>
-
-### Public signatures
-
-These declarations are from `include/arch.h`. ARMv7E-M supplies the `TARGET_ARMV7EM` functions through `arch_inline.h`.
+`include/arch.h` declares:
 
 ```c
 void arch_init(void);
@@ -34,64 +36,220 @@ uint32_t *arch_stack_init(void *stack_base, size_t stack_bytes,
                           void *(*entry)(void *), void *arg,
                           void (*on_exit)(void *));
 void arch_start_first_task(uint32_t *first_sp);
-
-#if !TARGET_ARMV7EM
 void arch_switch_context(uint32_t **from_sp, uint32_t *to_sp);
 void arch_yield(void);
 uint32_t arch_irq_lock(void);
 void arch_irq_unlock(uint32_t key);
 uint32_t arch_tick_now(void);
-#endif
-
 _Noreturn void arch_stop_scheduler(void);
 void arch_idle_sleep(uint32_t ticks);
 uint32_t *arch_prepare_next_task(uint32_t *current_sp);
-
-#if ENABLE_STACK_GUARD
-void arch_stack_guard_init(void *stack_base, size_t stack_bytes);
-int arch_stack_guard_check(const void *stack_base, const uint32_t *stack_ptr);
-#endif
-
-#if HAS_MPU && TARGET_ARMV7EM
-void arch_mpu_set_stack_guard(const void *stack_base);
-#endif
 ```
 
-### Required interface
+The ARM backend provides switch, yield, IRQ lock, unlock, and tick functions
+as inline definitions in `arch/arm/armv7em/arch_inline.h`. The host backend
+implements the corresponding functions in `arch/host/arch.c`.
 
-| Function | Contract |
-|---|---|
-| `arch_init()` | Configure the target timer for `TICK_HZ` and the interrupt state needed by the scheduler. ARMv7E-M configures [SysTick](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#systick), PendSV, interrupt priorities, and optional FPU/MPU state. |
-| `arch_stack_init(base, bytes, entry, arg, on_exit)` | Build an initial task context in the supplied stack and return its saved pointer. The context must call `entry(arg)` and pass the return value to `on_exit`. |
-| `arch_start_first_task(first_sp)` | Start the initial context returned by `arch_stack_init()`. |
-| `arch_switch_context(from_sp, to_sp)` | Save the outgoing [stack pointer](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#stack-pointer) through `from_sp` and switch to `to_sp`, or defer the switch to an exception. ARMv7E-M pends [PendSV](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#pendsv) instead of switching inline. |
-| `arch_yield()` | Request a reschedule. ARMv7E-M sets `SCB_ICSR.PENDSVSET`; the host backend does not need a separate yield operation. |
-| `arch_irq_lock()` / `arch_irq_unlock(key)` | Mask the target's preemptive scheduler [IRQs](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#irq) and restore the prior state from `key`. ARMv7E-M raises and restores [BASEPRI](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#basepri) using `KERNEL_IRQ_PRIO`. |
-| `arch_idle_sleep(ticks)` | Let the idle task wait for an interrupt or timer event. ARMv7E-M executes `wfi`; the host sleeps for the requested tick interval, clamped to at least one tick. |
-| `arch_tick_now()` | Return the monotonic tick count since `arch_init()`, modulo `2^32`. ARMv7E-M reads `sched_tick_count`; host derives ticks from `CLOCK_MONOTONIC`. |
-| `arch_stop_scheduler()` | Stop scheduling. The host restores the boot context; ARMv7E-M does not return and waits with `wfi`. |
+### `arch_init()`
 
-`arch_prepare_next_task(current_sp)` has a weak architecture default that returns `current_sp`. `src/sched.c` provides the scheduler implementation: it saves the outgoing stack pointer, commits `sched_pending_next_task`, performs enabled stack checks or MPU updates, and returns the incoming stack pointer. ARMv7E-M calls it from `PendSV_Handler` when `HAS_MPU || ENABLE_STACK_GUARD`.
+This function runs from `sched_init()` before task creation. It must establish
+the timer, interrupt priority, and critical-section state needed by the
+scheduler.
 
-### Optional protection functions
+The ARM implementation:
 
-| Function | Compile-time gate | Contract |
+- sets PendSV and SysTick to the lowest exception priority;
+- configures SysTick for `CPU_HZ / TICK_HZ` periods;
+- enables the SysTick interrupt and counter;
+- enables full access to floating-point coprocessors when `HAS_FPU`;
+- enables lazy floating-point stacking;
+- enables MemManage and the MPU when `HAS_MPU`.
+
+The host implementation resets its IRQ nesting depth and records the
+`CLOCK_MONOTONIC` boot timestamp.
+
+### `arch_stack_init()`
+
+The function receives the lowest address and byte size of a task stack. It
+must create a context that, when restored, invokes:
+
+```text
+entry(arg)
+```
+
+and passes the return value to `on_exit`.
+
+The stack must remain valid for the task's entire lifetime. The scheduler
+does not copy or free it. The caller is responsible for static or pooled
+storage.
+
+The ARM implementation aligns the top to eight bytes and writes:
+
+- xPSR with the Thumb state bit set;
+- entry address in PC;
+- `sched_task_exit()` in LR;
+- zeroed R12, R3, R2, R1;
+- argument in R0;
+- an `EXC_RETURN` value when FPU support is enabled;
+- zeroed R11-R4.
+
+The host implementation places `host_frame_t` at the aligned lower edge of
+the stack. It stores `ucontext_t`, entry, argument, and exit callback, sets the
+fiber stack to the remaining bytes, and calls `makecontext()` with the
+trampoline.
+
+The minimum user stack is 512 bytes. The stack alignment is 16 bytes unless
+`HAS_MPU` is enabled, in which case it is 32 bytes. The ARM initial frame also
+requires an eight-byte-aligned top.
+
+### `arch_start_first_task()`
+
+This function enters the context returned by `arch_stack_init()`.
+
+On ARM, it:
+
+1. restores R4-R11 and optional LR;
+2. sets PSP to the resulting stack pointer;
+3. sets CONTROL to use PSP in Thread mode;
+4. clears BASEPRI;
+5. enables interrupts;
+6. restores the hardware exception frame and branches to entry.
+
+On host, it swaps from `boot_context` into the first fiber. The call returns
+only after `arch_stop_scheduler()` restores the boot context.
+
+### Context switching
+
+The scheduler calls `arch_switch_context()` on the host and `arch_yield()` on
+ARM. A port must preserve the scheduler's state ownership:
+
+- the outgoing task's saved stack pointer must be written before control
+  leaves it;
+- the incoming task's saved pointer must be restored exactly;
+- the scheduler's current-task pointer must match the executing context;
+- interrupt-lock state must be restored in the correct nesting order;
+- no switch may occur while the architecture lock is not held.
+
+The ARM implementation saves R4-R11 and optional FPU registers to PSP, then
+defers the switch to PendSV. `PendSV_Handler`:
+
+1. saves the previous BASEPRI;
+2. raises BASEPRI to `KERNEL_IRQ_PRIO`;
+3. saves the outgoing software and optional FPU state;
+4. calls `arch_prepare_next_task()` when guard or MPU support is enabled;
+5. otherwise updates `sched_current_task` and consumes
+   `sched_pending_next_task`;
+6. restores the incoming state and PSP;
+7. restores BASEPRI and returns.
+
+If a tick arrives while a PendSV switch is pending, `sched_tick_isr()` can
+replace the pending target if a higher-priority task becomes ready.
+
+### Interrupt locking
+
+`arch_irq_lock()` returns an opaque key that the matching
+`arch_irq_unlock()` restores. Calls may nest. The key must preserve the prior
+interrupt state, not merely indicate that interrupts are currently disabled.
+
+ARM uses BASEPRI. `KERNEL_IRQ_PRIO` must be in the range `0x10` through
+`0xE0` and aligned to 16. This mask blocks scheduler-related interrupts at or
+below the threshold while leaving higher-priority zero-latency interrupts
+unmasked.
+
+The host implementation increments `irq_depth`. It does not mask POSIX
+signals; host scheduling is cooperative through `swapcontext()`, and the
+kernel test environment does not use asynchronous preemption.
+
+### Timing and idle
+
+`arch_tick_now()` returns a 32-bit monotonic tick count. ARM reads
+`sched_tick_count`; host converts `CLOCK_MONOTONIC` elapsed nanoseconds into
+ticks.
+
+`arch_idle_sleep(ticks)` is called only by the idle task with interrupts
+unlocked. ARM executes `wfi`. Host calls `clock_nanosleep()` for the requested
+tick interval, clamped to at least one tick.
+
+The tick source must be consistent with `TICK_HZ`. ARM configures SysTick
+using `CPU_HZ / TICK_HZ`. A port that uses a different timer must provide the
+same monotonic wrap behavior and invoke `sched_tick_isr()` at the configured
+rate.
+
+### Scheduler stop
+
+`arch_stop_scheduler()` is `Noreturn`.
+
+ARM enters an infinite `wfi` loop. Host restores `boot_context`, which returns
+control to `sched_start()` and eventually to `os_boot()` or the test caller.
+
+## Optional stack protection
+
+When `ENABLE_STACK_GUARD` is enabled, the port implements:
+
+```c
+void arch_stack_guard_init(void *stack_base, size_t stack_bytes);
+int arch_stack_guard_check(const void *stack_base,
+                           const uint32_t *stack_ptr);
+```
+
+The guard is initialized after `arch_stack_init()` so the initial frame does
+not overwrite the canary. The scheduler checks it before a switch. A failed
+check invokes the weak `sched_on_stack_overflow()` hook.
+
+ARM places a `0xA5A55A5A` canary at the aligned stack base and verifies that
+the saved stack pointer is above the guard. Host places the canary immediately
+after `host_frame_t`.
+
+When `HAS_MPU` and `TARGET_ARMV7EM` are enabled, the port also implements
+`arch_mpu_set_stack_guard()`. ARM region 7 is configured as a 32-byte
+no-access region at the aligned stack base. The MPU is enabled in
+`arch_init()`, and a MemManage fault calls `sched_on_stack_overflow()` before
+halting.
+
+The MPU option is incompatible with `TARGET_HOST`.
+
+## Porting constraints
+
+- `MAX_TASKS` is between 2 and 254; `0xFF` is reserved.
+- `MAX_PRIORITIES` is between 2 and 32.
+- User stacks are at least 512 bytes.
+- `TASK_STACK_ALIGN` is 16 bytes without MPU and 32 bytes with MPU.
+- `KERNEL_IRQ_PRIO` must be 16-byte aligned and within its valid range.
+- The architecture must preserve ABI alignment for the initial frame.
+- The architecture must not allocate task storage or call the OS layer.
+- The architecture must not make `sched_tick_count` non-monotonic except for
+  the documented 32-bit wrap.
+- `arch_irq_lock()` and `arch_irq_unlock()` must support nested calls.
+
+## Hardware acceleration
+
+The optional acceleration interface is declared in `include/accel.h`.
+
+| Flag | Required symbol | Fallback |
 |---|---|---|
-| `arch_stack_guard_init(base, bytes)` | `ENABLE_STACK_GUARD` | Write the `0xA5A55A5Au` canary at the target's stack-guard location after `arch_stack_init()` has built the initial context. |
-| `arch_stack_guard_check(base, sp)` | `ENABLE_STACK_GUARD` | Return non-zero when the canary is intact and, on ARM, the stack pointer remains above the guard. |
-| `arch_mpu_set_stack_guard(base)` | `HAS_MPU && TARGET_ARMV7EM` | Align the base upward to 32 bytes and set MPU region 7 as a 32-byte no-access guard. |
+| `HAS_CRC` | `arch_accel_crc32()` | Software CRC-32 selected by `CRC32_FAST` |
+| `HAS_DMA` | `arch_accel_copy()` | `__builtin_memcpy` |
+| `HAS_DSP && TARGET_ARMV7EM` | Inline ARM `smlad` | Scalar signed dot product |
 
-### Stack and interrupt requirements
+Hardware callbacks are compile-time selections, not runtime plug-ins. A board
+that enables `HAS_CRC` or `HAS_DMA` must provide the corresponding symbol.
+The current ARM board enables `HAS_DSP` and uses the inline instruction path.
 
-- User stacks are at least `512` bytes. `DEFAULT_STACK_SIZE` is statically constrained to at least `512`; `IDLE_STACK_SIZE` is at least `256`.
-- `TASK_STACK_ALIGN` is `16` bytes when `HAS_MPU == 0` and `32` bytes when `HAS_MPU != 0`. A caller-supplied stack must be 32-byte aligned when the MPU option is enabled.
-- ARMv7E-M `arch_stack_init()` aligns the initial top of stack to 8 bytes and creates the hardware [exception frame](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#exception-frame) plus the software-saved `R4-R11` frame. When the [FPU](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#fpu) option is enabled, it includes the `EXC_RETURN` slot; PendSV saves and restores `S16-S31` for an active floating-point context.
-- `KERNEL_IRQ_PRIO` is constrained to `0x10..0xE0` and must be 16-byte aligned. ARM `arch_irq_lock()` raises `BASEPRI` to this threshold, leaving higher-priority interrupts unmasked.
-- `HAS_MPU` requires `TARGET_ARMV7EM` and is not supported on `TARGET_HOST`.
+## Verification checklist
 
-### Existing backends
+A new architecture port should verify:
 
-- `arch/host/arch.c` uses [POSIX](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#posix) `ucontext` task contexts and `CLOCK_MONOTONIC` time. It switches synchronously and returns to the saved boot context when the scheduler stops.
-- `arch/arm/armv7em/arch.c`, `arch_inline.h`, and `context.S` implement SysTick, PendSV, `BASEPRI` locking, the initial exception frame, and optional FPU and MPU handling.
+1. A task entry receives the correct argument and exits through
+   `sched_task_exit()`.
+2. A higher-priority task preempts the current task.
+3. Equal-priority round-robin behavior matches `SCHED_RR_TICKS`.
+4. IRQ locks nest and restore the prior state.
+5. Sleep deadlines survive 32-bit tick wrap.
+6. A joinable task retains its exit value until join.
+7. A mutex waiter wakes and rechecks ownership.
+8. Stack guards detect overwrite.
+9. The idle task stops or waits correctly.
+10. The selected timer rate matches `TICK_HZ`.
 
-</details>
+**Previous:** [Scheduler and synchronization](./scheduler-and-sync.md) |
+**Next:** [Parent architecture guide](https://github.com/0-Whoami/KokoOS/blob/master/docs/internals/Architecture.md)
