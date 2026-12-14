@@ -159,14 +159,16 @@ updates, restores the incoming registers, and updates `sched_current_task`.
 
 The ARM context frame is constructed by `arch_stack_init()`:
 
-- hardware exception frame: xPSR, entry point, exit handler, R12, R3-R0;
+- hardware exception frame: xPSR with T set, halfword-aligned entry PC, exit
+  handler, R12, R3-R0; the PC's low bit is clear because exception return
+  takes Thumb state from xPSR;
 - optional `EXC_RETURN` slot when the FPU is enabled;
 - software-saved R11-R4;
 - optional S16-S31 saved by PendSV for an active floating-point context.
 
 The initial stack top is aligned to eight bytes. The first launch switches
-Thread mode to PSP, clears BASEPRI, enables interrupts, and branches to the
-entry point.
+Thread mode to PSP, clears BASEPRI, enables interrupts, restores the function
+pointer's Thumb bit for its direct branch, and enters the entry point.
 
 ## Tick and sleep handling
 

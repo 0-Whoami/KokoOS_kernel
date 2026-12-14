@@ -43,8 +43,9 @@ arch_start_first_task:
     isb
     cpsie i
     pop {r0-r3, r12, lr}
-    ldr r12, [sp]           /* Entry point (PC) */
+    ldr r12, [sp]           /* Halfword-aligned entry address from stacked PC */
     add sp, sp, #8          /* Discard stacked PC and xPSR */
+    orr.w r12, r12, #1      /* Restore Thumb bit for the direct branch */
     bx r12
 
     .align 2

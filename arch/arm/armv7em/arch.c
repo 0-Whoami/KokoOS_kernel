@@ -73,7 +73,7 @@ uint32_t *arch_stack_init(void *stack_base, size_t stack_bytes,
 
     /* Hardware exception frame (popped on EXC_RETURN) */
     *(--sp) = 0x01000000u; /* xPSR: Thumb bit set */
-    *(--sp) = (uint32_t)(uintptr_t)entry;
+    *(--sp) = (uint32_t)((uintptr_t)entry & ~(uintptr_t)1u); /* PC is halfword-aligned */
     *(--sp) = (uint32_t)(uintptr_t)on_exit;
     *(--sp) = 0u;                       /* R12 */
     *(--sp) = 0u;                       /* R3 */

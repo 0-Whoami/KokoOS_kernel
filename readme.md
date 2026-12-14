@@ -94,8 +94,10 @@ synchronous `swapcontext()` switches. It derives ticks from
 
 The ARMv7E-M backend builds exception frames, uses PSP in Thread mode,
 defers switches to PendSV, uses BASEPRI for critical sections, and advances
-ticks from SysTick. Optional FPU support saves S16-S31; optional MPU support
-programs a no-access stack guard.
+ticks from SysTick. Synthetic exception frames keep the stacked PC
+halfword-aligned with Thumb state in xPSR; first-task launch restores the
+function pointer's Thumb bit before branching. Optional FPU support saves
+S16-S31; optional MPU support programs a no-access stack guard.
 
 ## Build and test
 

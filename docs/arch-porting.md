@@ -86,7 +86,8 @@ storage.
 The ARM implementation aligns the top to eight bytes and writes:
 
 - xPSR with the Thumb state bit set;
-- entry address in PC;
+- halfword-aligned entry address in PC (the low Thumb bit is clear in the
+  exception frame; xPSR supplies the execution state);
 - `sched_task_exit()` in LR;
 - zeroed R12, R3, R2, R1;
 - argument in R0;
@@ -113,7 +114,8 @@ On ARM, it:
 3. sets CONTROL to use PSP in Thread mode;
 4. clears BASEPRI;
 5. enables interrupts;
-6. restores the hardware exception frame and branches to entry.
+6. restores the hardware frame, restores the function pointer's Thumb bit, and
+   branches to entry.
 
 On host, it swaps from `boot_context` into the first fiber. The call returns
 only after `arch_stop_scheduler()` restores the boot context.
