@@ -6,7 +6,7 @@
 #ifndef ACCEL_H
 #define ACCEL_H
 
-#include "config_defaults.h"
+#include "kernel_config.h"
 #include <stddef.h>
 #include <stdint.h>
 

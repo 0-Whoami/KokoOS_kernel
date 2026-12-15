@@ -1,33 +1,24 @@
 /**
  * @file kernel/include/arch.h
- * @brief Hardware abstraction interface implemented by each target architecture backend.
+ * @brief Architecture and board timer contract implemented by each target port.
  */
 
 #ifndef ARCH_H
 #define ARCH_H
 
-#include "config_defaults.h"
+#include "kernel_config.h"
 #include <stddef.h>
 #include <stdint.h>
 
 /**
  * @brief Initializes architecture timers, interrupt priorities, and CPU/HAL state.
  *
- * On ARMv7E-M, resets the tick counter, sets PendSV and SysTick to lowest priority,
- * and starts SysTick at `TICK_HZ`. On the host backend, resets IRQ nesting depth
- * and records monotonic boot time.
- *
- * @pre Must be called once during boot via sched_init() before creating or running tasks.
+ * @pre Called once during boot via sched_init() before creating or running tasks.
  */
 void arch_init(void);
 
 /**
  * @brief Prepares an initial runnable task stack/context and returns its stack pointer.
- *
- * On ARMv7E-M, aligns the stack top to 8 bytes and constructs the initial hardware
- * exception frame (`xPSR`, `PC`, `LR`, `R12`, `R3..R0`), optional `EXC_RETURN` slot
- * when `HAS_FPU` is enabled, and zeroed `R11..R4`. On host, initializes a `ucontext_t`
- * inside the stack buffer.
  *
  * @param[in] stack_base  Lowest address of the allocated stack buffer.
  * @param[in] stack_bytes Total size of the stack buffer in bytes (`>= 512` for user tasks).
@@ -43,11 +34,6 @@ uint32_t *arch_stack_init(void *stack_base, size_t stack_bytes,
 /**
  * @brief Starts execution of the first scheduled task.
  *
- * On ARMv7E-M, restores initial software registers from `first_sp`, switches Thread
- * mode to PSP, enables interrupts, and jumps to the task entry (never returns).
- * On host, swaps from `boot_context` into the first task context and returns only
- * when arch_stop_scheduler() restores `boot_context`.
- *
  * @param[in] first_sp Stack pointer returned by arch_stack_init() for the initial task.
  * @pre arch_init() has completed and `first_sp` points to a valid initialized context.
  */
@@ -59,9 +45,6 @@ void arch_start_first_task(uint32_t *first_sp);
 /**
  * @brief Switches execution from `*from_sp` to `to_sp` (or pends PendSV on ARM).
  *
- * On host, performs a synchronous `swapcontext()` when `*from_sp != to_sp`.
- * On ARMv7E-M, sets `PENDSVSET` in `SCB_ICSR` to defer the switch to PendSV.
- *
  * @param[in,out] from_sp Address of the outgoing task's saved stack pointer slot.
  * @param[in]     to_sp   Saved stack pointer of the incoming task.
  */
@@ -70,19 +53,12 @@ void arch_switch_context(uint32_t **from_sp, uint32_t *to_sp);
 /**
  * @brief Triggers a synchronous or deferred reschedule on the target architecture.
  *
- * On ARMv7E-M, pends PendSV (`SCB_ICSR`). On host, acts as a no-op because
- * context switches occur synchronously via arch_switch_context().
- *
  * @note Safe to call from both task and ISR contexts.
  */
 void arch_yield(void);
 
 /**
- * @brief Disables preemptive interrupts/signals and returns the prior state key.
- *
- * On ARMv7E-M, reads `BASEPRI` and raises it to `KERNEL_IRQ_PRIO` (leaving higher-priority
- * zero-latency ISRs unmasked). On host, increments the critical-section nesting counter and
- * returns its previous value.
+ * @brief Disables preemptive kernel interrupts/signals and returns the prior state key.
  *
  * @return Opaque state key to pass to the matching arch_irq_unlock() call.
  * @note Supports nested calls when keys are restored in LIFO order. Safe in task and ISR contexts.
@@ -97,50 +73,82 @@ uint32_t arch_irq_lock(void);
  * @note Safe in task and ISR contexts.
  */
 void arch_irq_unlock(uint32_t key);
-
-/**
- * @brief Returns the monotonically increasing OS tick count since arch_init().
- *
- * @return Elapsed ticks in `TICK_HZ` units (wraps modulo 2^32).
- * @note Safe to call from both task and ISR contexts.
- */
-uint32_t arch_tick_now(void);
 #endif
 
 /**
- * @brief Returns control to the host boot context or halts the CPU when idle.
+ * @brief Returns the monotonic hardware/test counter frequency in Hz (`COUNTER_HZ`).
  *
- * On host, restores `boot_context` saved by arch_start_first_task() so sched_start()
- * returns cleanly once no user tasks or sleepers remain. On ARMv7E-M, enters an
- * infinite `wfi` loop.
+ * @return Counter frequency in ticks per second.
+ */
+static inline uint64_t arch_counter_hz(void)
+{
+    return (uint64_t)COUNTER_HZ;
+}
+
+/**
+ * @brief Reads the monotonic 64-bit counter in ticks since arch_init().
  *
- * @pre Called from the idle task with interrupts unlocked (`arch_irq_lock()` not held).
+ * @return Monotonic counter value in `COUNTER_HZ` units.
+ * @note Safe to call from both task and ISR contexts.
+ */
+uint64_t arch_counter_read(void);
+
+/**
+ * @brief Arms a one-shot timer interrupt for absolute counter timestamp @p abs_tick.
+ *
+ * If @p abs_tick is already reached or too close to current time, the port
+ * must arrange immediate wake/interrupt rather than wrapping around a full period.
+ *
+ * @param[in] abs_tick Absolute target timestamp in `COUNTER_HZ` ticks.
+ * @pre Caller holds arch_irq_lock().
+ */
+void arch_deadline_set(uint64_t abs_tick);
+
+/**
+ * @brief Disarms any pending one-shot deadline interrupt.
+ *
+ * @pre Caller holds arch_irq_lock().
+ */
+void arch_deadline_disable(void);
+
+/**
+ * @brief Returns non-zero if a timer/deadline interrupt is currently pending.
+ *
+ * Used inside the atomic idle sequence to prevent sleeping past an already-due event.
+ *
+ * @return Non-zero if a timer wakeup is pending, `0` otherwise.
+ * @pre Caller holds arch_irq_lock().
+ */
+int arch_deadline_pending(void);
+
+/**
+ * @brief Atomically enables/unmasks interrupts and waits for the next wakeup event.
+ *
+ * Replaces `arch_irq_unlock(irq_key)` + WFI with an atomic sequence so no interrupt
+ * between unlocking and entering sleep can be lost. Returns with interrupts locked
+ * (`irq_key` re-acquired) or restores lock state as defined by the caller.
+ *
+ * On ARMv7E-M: enters `cpsid i`, drops `BASEPRI` to `0`, checks pending, executes
+ * `dsb; wfi`, re-raises `BASEPRI` to `KERNEL_IRQ_PRIO`, executes `cpsie i; isb`.
+ * On host: unlocks, sleeps until armed deadline (or bounded yield), and re-locks.
+ *
+ * @pre Caller holds arch_irq_lock() at nesting depth 1 (idle task).
+ * @post Returns with arch_irq_lock() held at the same depth.
+ */
+void arch_idle_wait(void);
+
+/**
+ * @brief Returns control to the host boot context or halts the CPU.
+ *
+ * @pre Called from idle task (host exit) or fatal fault handler with interrupts unlocked.
  */
 _Noreturn void arch_stop_scheduler(void);
 
 /**
- * @brief Enters adaptive low-power sleep for up to the specified number of ticks.
- *
- * On host, sleeps via `clock_nanosleep` for `ticks` (clamped to `>= 1`).
- * On ARMv7E-M, executes `wfi` and wakes on the next hardware interrupt regardless of `ticks`.
- *
- * @param[in] ticks Suggested maximum number of OS ticks to sleep.
- * @pre Must be called from the idle task with interrupts unlocked (`arch_irq_lock()` not held).
- */
-void arch_idle_sleep(uint32_t ticks);
-
-/**
  * @brief Saves the outgoing stack pointer and returns the next task's stack pointer.
- *
- * The architecture layer provides a weak default returning `current_sp`. The kernel
- * scheduler overrides this symbol to store `current_sp` in the outgoing task's TCB,
- * promote `sched_pending_next_task`, run stack guard / MPU updates, and return the
- * incoming task's `stack_ptr`.
  *
  * @param[in] current_sp Outgoing task's stack pointer after saving software registers.
  * @return Saved stack pointer of the task `PendSV_Handler` should resume.
- * @note Invoked by `PendSV_Handler` on ARMv7E-M with `BASEPRI` set to `KERNEL_IRQ_PRIO`
- *       when `HAS_MPU || ENABLE_STACK_GUARD` is enabled.
  */
 uint32_t *arch_prepare_next_task(uint32_t *current_sp);
 
@@ -150,7 +158,6 @@ uint32_t *arch_prepare_next_task(uint32_t *current_sp);
  *
  * @param[in] stack_base  Lowest address of the allocated stack buffer.
  * @param[in] stack_bytes Total size of the stack buffer in bytes.
- * @pre Called after arch_stack_init() so target context setup does not overwrite the canary.
  */
 void arch_stack_guard_init(void *stack_base, size_t stack_bytes);
 
@@ -168,22 +175,50 @@ int arch_stack_guard_check(const void *stack_base, const uint32_t *stack_ptr);
 /**
  * @brief Programs ARMv7E-M MPU region 7 as a 32-byte No-Access guard at `stack_base`.
  *
- * Aligns `stack_base` up to a 32-byte boundary and configures `MPU_RBAR` / `MPU_RASR`
- * for region 7 so any read or write inside the bottom 32 bytes triggers MemManage.
- *
  * @param[in] stack_base Lowest address of the incoming task's stack buffer.
- * @pre `MPU_CTRL` (`PRIVDEFENA | ENABLE`) has been enabled in arch_init().
  */
 void arch_mpu_set_stack_guard(const void *stack_base);
+#endif
+
+#if !TARGET_HOST
+/**
+ * @brief Board-provided timer hardware initialization called by ARM arch_init().
+ */
+void board_timer_init(void);
+
+/**
+ * @brief Board-provided 64-bit monotonic counter read called by ARM arch_counter_read().
+ *
+ * @return Elapsed hardware ticks in `COUNTER_HZ` units.
+ */
+uint64_t board_counter_read(void);
+
+/**
+ * @brief Board-provided one-shot compare programmer called by ARM arch_deadline_set().
+ *
+ * @param[in] abs_tick Target counter tick at which to trigger sched_timer_isr().
+ */
+void board_deadline_set(uint64_t abs_tick);
+
+/**
+ * @brief Board-provided one-shot compare disable called by ARM arch_deadline_disable().
+ */
+void board_deadline_disable(void);
+
+/**
+ * @brief Board-provided pending timer interrupt query called by ARM arch_deadline_pending().
+ *
+ * @return Non-zero if timer interrupt is pending, `0` otherwise.
+ */
+int board_deadline_pending(void);
 #endif
 
 /**
  * @brief Returns the zero-based index of the least-significant set bit in `mask`.
  *
- * @param[in] mask Non-zero 32-bit bitmask (e.g., scheduler `ready_mask`).
- * @return Bit index in `[0, 31]` of the lowest set bit (`__builtin_ctz(mask)`).
- * @pre `mask != 0` (`__builtin_ctz(0)` is undefined behavior).
- * @note Pure computation; safe in both task and ISR contexts.
+ * @param[in] mask Non-zero 32-bit bitmask.
+ * @return Bit index in `[0, 31]` of the lowest set bit.
+ * @pre `mask != 0`.
  */
 static inline uint32_t arch_count_trailing_zeros32(uint32_t mask)
 {

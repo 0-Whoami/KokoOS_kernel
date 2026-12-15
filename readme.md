@@ -1,118 +1,63 @@
 # KokoOS kernel
 
-The KokoOS kernel is a fixed-memory, priority-preemptive scheduler with
-thread-style APIs, mutexes, condition variables, task-local errno, and a
-CPU architecture interface.
+The KokoOS kernel is a fixed-memory, priority-preemptive tickless deadline
+scheduler with native task, synchronization, monotonic time, and CPU
+architecture interfaces. It has zero dependency on POSIX, libc, filesystems,
+drivers, or parent OS headers.
 
-It can build as part of KokoOS or independently for host tests. It does not
-provide filesystem, device, application, or heap services.
+It builds independently via `kernel/Makefile` (`make -C kernel test`) or as a
+library integrated by the parent firmware build.
 
 ## Design
 
-The kernel owns task slots, TCBs, stacks, ready queues, sleep state, wait
-queues, and the tick clock. It uses compile-time arrays or caller-owned
-storage. It does not call `malloc` or `free`.
+The kernel owns task slots, static/optional pooled TCBs, ready queues, an
+ascending 64-bit deadline queue, wait queues, and optional compile-time modules.
+It uses compile-time arrays or caller-owned storage and never calls `malloc` or
+`free`.
 
-Priority zero is highest. User tasks occupy priorities below
-`MAX_PRIORITIES - 1`; the idle task owns the final priority. The ready queue
-bitmap selects the highest-priority runnable task in constant time.
+Priority zero is highest. User tasks occupy priorities `0..MAX_PRIORITIES - 2`;
+the idle task permanently occupies `MAX_PRIORITIES - 1`. The ready bitmap selects
+the highest-priority runnable task in constant time.
 
-The architecture backend supplies:
-
-- initial task frames;
-- context switching;
-- interrupt locking;
-- monotonic ticks;
-- idle wait;
-- optional stack guards and MPU support.
+By default the kernel is tickless: `arch_deadline_set()` arms the earliest
+sleep, timed-wait, or active round-robin peer deadline, and
+`arch_deadline_disable()` disarms the hardware compare when idle with no pending
+deadlines. Legacy periodic tick mode (`ENABLE_PERIODIC_TICK=1`) is opt-in.
 
 ## Components
 
 | Path | Responsibility |
 |---|---|
-| `include/sched.h` | Task states, TCB fields, scheduler API |
-| `src/sched.c` | Task storage, queues, scheduling, sleep, join, and detach |
-| `include/pthread.h` | Thread, mutex, and condition-variable ABI |
-| `src/pthread.c` | Thread wrappers and synchronization implementation |
-| `include/arch.h` | Architecture contract |
-| `arch/host/` | POSIX fiber and monotonic-time backend |
-| `arch/arm/armv7em/` | ARM exception, PendSV, SysTick, FPU, and MPU backend |
-| `include/accel.h` | Compile-time hardware acceleration selection |
-| `tests/` | Host scheduler and synchronization tests |
-
-## Task model
-
-A `task_t` contains the saved stack pointer, state, priority, queue links,
-optional errno, optional base priority, joiner, and exit or wake data.
-`task_slots[MAX_TASKS]` maps task IDs to active TCBs. Slot zero is reserved
-for the idle task.
-
-Task creation can use:
-
-- caller-owned TCB and stack storage;
-- a dynamic TCB and optional pooled default stack.
-
-A joinable task remains in `TASK_DEAD` until joined or detached. A detached
-task reclaims storage on exit. When join support is disabled, exit reclaims
-storage immediately and join returns `ENOSYS`.
-
-## Scheduling
-
-The scheduler maintains one FIFO ready queue per user priority. A task can
-be ready, running, blocked, sleeping, or dead.
-
-The main transitions are:
-
-- task creation creates `TASK_READY`;
-- scheduler selection changes it to `TASK_RUNNING`;
-- yield or preemption returns it to `TASK_READY`;
-- wait queues and join change it to `TASK_BLOCKED`;
-- sleep changes it to `TASK_SLEEPING`;
-- wake changes it back to `TASK_READY`;
-- exit changes it to `TASK_DEAD` or releases it.
-
-Equal-priority round-robin rotation is controlled by `SCHED_ROUND_ROBIN` and
-`SCHED_RR_TICKS`. A strictly higher-priority task can preempt the running task
-regardless of round-robin settings.
-
-## Synchronization
-
-Mutexes use task-slot FIFO wait queues and a lock owner. Locking rechecks
-ownership after wake because wakeup does not transfer ownership atomically.
-Optional priority inheritance temporarily raises the owner's effective
-priority and restores its base priority at unlock.
-
-Condition variables store no predicate or missed notification. Waiters
-release the mutex, block, and reacquire it before returning. Callers must
-check predicates in a loop while holding the mutex.
-
-## Architecture backends
-
-The host backend stores `ucontext_t` in each task stack and performs
-synchronous `swapcontext()` switches. It derives ticks from
-`CLOCK_MONOTONIC`.
-
-The ARMv7E-M backend builds exception frames, uses PSP in Thread mode,
-defers switches to PendSV, uses BASEPRI for critical sections, and advances
-ticks from SysTick. Synthetic exception frames keep the stacked PC
-halfword-aligned with Thumb state in xPSR; first-task launch restores the
-function pointer's Thumb bit before branching. Optional FPU support saves
-S16-S31; optional MPU support programs a no-access stack guard.
+| `kernel/include/kernel_config.h` | Compile-time kernel defaults and `_Static_assert` checks |
+| `kernel/include/kernel_status.h` | Native kernel status codes (`K_OK`, `K_EINVAL`, etc.) |
+| `kernel/include/kernel_debug.h` | Debug-only `KERNEL_ASSERT()` invariant macros |
+| `kernel/include/sched.h` | Task states, `task_t`, scheduler, sleep, and wait-queue APIs |
+| `kernel/include/kernel_sync.h` | Native `mutex_t` and `cond_t` declarations (`ENABLE_SYNC`) |
+| `kernel/include/arch.h` | Architecture and board-timer contract |
+| `kernel/include/accel.h` | Compile-time hardware acceleration dispatch |
+| `kernel/src/sched.c` | Core scheduler, 64-bit deadline queue, and static task storage |
+| `kernel/src/sched_internal.h` | Internal scheduler helpers shared with `kernel/modules/` |
+| `kernel/modules/sync.c` | Optional mutex (with nested priority inheritance) and condvar (`sync`) |
+| `kernel/modules/dyn_task.c` | Optional dynamic TCB and default-stack pool (`dyn_task`) |
+| `kernel/modules/task_join.c` | Optional `task_join()` and `task_detach()` (`join`) |
+| `kernel/modules/task_errno.c` | Optional per-task `task_errno_ptr()` (`task_errno`) |
+| `kernel/modules/stack_guard.c` | Optional stack-guard overflow handler (`stack_guard`) |
+| `kernel/modules/periodic_tick.c` | Optional periodic tick ISR (`periodic_tick`) |
+| `kernel/arch/host/arch.c` | Host `ucontext_t` fiber, `CLOCK_MONOTONIC`, and fake-clock HAL |
+| `kernel/arch/host/host_test_hooks.h` | Deterministic fake-clock test hooks for host unit tests |
+| `kernel/arch/arm/armv7em/` | ARMv7E-M `PendSV`, `BASEPRI`, atomic `WFI`, FPU, and MPU HAL |
+| `kernel/tests/` | Standalone host unit tests and microbenchmarks |
 
 ## Build and test
 
-Run from the parent KokoOS repository:
+Run directly inside `kernel/` or from the parent repository:
 
 ```sh
-make test
-make bench
-make ARCH=arm
-make docs
+make -C kernel test
+make -C kernel test BUILD=release
+make -C kernel bench
+make -C kernel KERNEL_MODULES="sync dyn_task join"
 ```
-
-`make test` and `make bench` require the host target. The benchmark exercises
-kernel components only. `make ARCH=arm` creates the ARM image. `make docs`
-runs Doxygen.
 
 ## Documentation
 

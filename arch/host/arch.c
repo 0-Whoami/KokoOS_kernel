@@ -1,15 +1,16 @@
 /**
  * @file kernel/arch/host/arch.c
- * @brief Host (POSIX/Linux) architecture HAL using ucontext_t fibers and CLOCK_MONOTONIC.
+ * @brief Host (POSIX/Linux) architecture HAL with ucontext_t fibers and CLOCK_MONOTONIC / fake-clock support.
  */
 
 #ifndef _GNU_SOURCE
-/** @brief Enable GNU/POSIX extensions (ucontext_t, syscall) on Linux/glibc. */
+/** @brief Enable GNU/POSIX extensions (`ucontext_t`, `syscall`) on Linux/glibc. */
 #define _GNU_SOURCE
 #endif
 
-#include "../../include/arch.h"
-#include "config.h"
+#include "arch.h"
+#include "kernel_debug.h"
+#include "host_test_hooks.h"
 
 #include <stdint.h>
 #include <sys/syscall.h>
@@ -20,50 +21,87 @@
 /**
  * @brief Per-task execution metadata stored at the aligned base of a host task stack buffer.
  */
-typedef struct
-{
-    ucontext_t context;      /**< Saved POSIX ucontext_t state for swapcontext(). */
+typedef struct {
+    ucontext_t context;      /**< Saved POSIX `ucontext_t` state for `swapcontext()`. */
     void *(*entry)(void *);  /**< Task wrapper entry point. */
     void *arg;               /**< Opaque argument passed to @ref entry. */
     void (*on_exit)(void *); /**< Exit callback invoked with @ref entry return value. */
+    uint32_t saved_irq_depth;/**< Per-fiber `irq_depth` preserved across `swapcontext()`. */
 } host_frame_t;
 
-/** @brief Saved host bootstrap context from arch_start_first_task(); restored by arch_stop_scheduler(). */
-static ucontext_t boot_context;
-/** @brief CLOCK_MONOTONIC epoch timestamp recorded in arch_init() (seconds and nanoseconds). */
-static struct timespec boot_time;
-/** @brief Simulated IRQ-lock nesting counter (0..UINT32_MAX); fibers yield cooperatively without signal preemption. */
-static uint32_t irq_depth;
+_Static_assert(offsetof(host_frame_t, context) == 0,
+               "context must be first member of host_frame_t");
 
-/**
- * @brief Reads the host CLOCK_MONOTONIC clock via clock_gettime() (vDSO).
- * @param ts Destination timespec populated with current monotonic time.
- */
+static ucontext_t      boot_context;
+static struct timespec boot_time;
+static uint32_t        irq_depth;
+
+static uint64_t        host_deadline_target;
+static uint8_t         host_deadline_is_armed;
+static uint8_t         host_fake_clock_on;
+static uint64_t        host_fake_now;
+static uint8_t         host_pending_irq;
+static void          (*host_idle_step_cb)(void);
+
 static void host_read_monotonic(struct timespec *ts)
 {
     clock_gettime(CLOCK_MONOTONIC, ts);
 }
 
-/**
- * @brief Trampoline invoked by makecontext() to start a host task fiber.
- * @param hi Upper 32 bits of the host_frame_t pointer.
- * @param lo Lower 32 bits of the host_frame_t pointer.
- * @note Splits the pointer across two 32-bit arguments because POSIX makecontext() passes int-sized args.
- */
 static void host_task_trampoline(uint32_t hi, uint32_t lo)
 {
-    uintptr_t raw = ((uintptr_t)hi << 32) | (uintptr_t)lo;
+    uintptr_t     raw   = ((uintptr_t)hi << 32) | (uintptr_t)lo;
     host_frame_t *frame = (host_frame_t *)raw;
-    void *ret = frame->entry(frame->arg);
-    if (frame->on_exit)
-    {
+    irq_depth           = frame->saved_irq_depth;
+    void         *ret   = frame->entry(frame->arg);
+    if (frame->on_exit) {
         frame->on_exit(ret);
     }
 }
 
+void arch_host_fake_clock_enable(int enable)
+{
+    host_fake_clock_on    = enable ? 1u : 0u;
+    host_fake_now         = 0ULL;
+    host_deadline_is_armed = 0u;
+    host_pending_irq      = 0u;
+    host_idle_step_cb     = NULL;
+}
+
+void arch_host_fake_clock_set(uint64_t ticks)
+{
+    host_fake_now = ticks;
+}
+
+void arch_host_fake_clock_advance(uint64_t delta)
+{
+    host_fake_now += delta;
+}
+
+int arch_host_deadline_armed(uint64_t *out)
+{
+    if (out && host_deadline_is_armed) {
+        *out = host_deadline_target;
+    }
+    return (int)host_deadline_is_armed;
+}
+
+void arch_host_set_pending_irq(int pending)
+{
+    host_pending_irq = pending ? 1u : 0u;
+}
+
+void arch_host_set_idle_step_cb(void (*cb)(void))
+{
+    host_idle_step_cb = cb;
+}
+
 void arch_init(void)
 {
-    irq_depth = 0;
+    irq_depth              = 0u;
+    host_deadline_is_armed = 0u;
+    host_deadline_target   = 0ULL;
+    host_pending_irq       = 0u;
     host_read_monotonic(&boot_time);
 }
 
@@ -71,24 +109,23 @@ uint32_t *arch_stack_init(void *stack_base, size_t stack_bytes,
                           void *(*entry)(void *), void *arg,
                           void (*on_exit)(void *))
 {
-    /* Place 16-byte aligned host_frame_t at the bottom of the buffer and give the remainder to uc_stack. */
-    uintptr_t aligned = ((uintptr_t)stack_base + 15u) & ~(uintptr_t)15u;
-    size_t pad = (size_t)(aligned - (uintptr_t)stack_base);
-    host_frame_t *frame = (host_frame_t *)aligned;
-    size_t hdr_bytes = (sizeof(host_frame_t) + 15u) & ~(size_t)15u;
+    uintptr_t     aligned   = ((uintptr_t)stack_base + 15u) & ~(uintptr_t)15u;
+    size_t        pad       = (size_t)(aligned - (uintptr_t)stack_base);
+    host_frame_t *frame     = (host_frame_t *)aligned;
+    size_t        hdr_bytes = (sizeof(host_frame_t) + 15u) & ~(size_t)15u;
 
     getcontext(&frame->context);
-    frame->context.uc_stack.ss_sp = (uint8_t *)aligned + hdr_bytes;
+    frame->context.uc_stack.ss_sp   = (uint8_t *)aligned + hdr_bytes;
     frame->context.uc_stack.ss_size = stack_bytes - pad - hdr_bytes;
-    frame->context.uc_link = NULL;
-    frame->entry = entry;
-    frame->arg = arg;
-    frame->on_exit = on_exit;
+    frame->context.uc_link          = NULL;
+    frame->entry                    = entry;
+    frame->arg                      = arg;
+    frame->on_exit                  = on_exit;
+    frame->saved_irq_depth          = 0u;
 
-    /* Pass pointer as two 32-bit halves to match makecontext() varargs ABI on 64-bit hosts. */
     uintptr_t ptr = (uintptr_t)frame;
-    uint32_t hi = (uint32_t)(ptr >> 32);
-    uint32_t lo = (uint32_t)(ptr & 0xFFFFFFFFu);
+    uint32_t  hi  = (uint32_t)(ptr >> 32);
+    uint32_t  lo  = (uint32_t)(ptr & 0xFFFFFFFFu);
     makecontext(&frame->context, (void (*)(void))host_task_trampoline, 2, hi, lo);
 
     return (uint32_t *)&frame->context;
@@ -96,16 +133,19 @@ uint32_t *arch_stack_init(void *stack_base, size_t stack_bytes,
 
 void arch_start_first_task(uint32_t *first_sp)
 {
-    swapcontext(&boot_context, (ucontext_t *)first_sp);
+    host_frame_t *next = (host_frame_t *)first_sp;
+    irq_depth          = next->saved_irq_depth;
+    swapcontext(&boot_context, &next->context);
 }
 
 void arch_switch_context(uint32_t **from_sp, uint32_t *to_sp)
 {
-    ucontext_t *prev = (ucontext_t *)(*from_sp);
-    ucontext_t *next = (ucontext_t *)to_sp;
-    if (prev != next)
-    {
-        swapcontext(prev, next);
+    host_frame_t *prev = (host_frame_t *)(*from_sp);
+    host_frame_t *next = (host_frame_t *)to_sp;
+    if (prev != next) {
+        prev->saved_irq_depth = irq_depth;
+        irq_depth             = next->saved_irq_depth;
+        swapcontext(&prev->context, &next->context);
     }
 }
 
@@ -117,7 +157,6 @@ _Noreturn void arch_stop_scheduler(void)
 
 void arch_yield(void)
 {
-    /* Synchronous scheduling on host happens inside sched_reschedule_locked(). */
 }
 
 uint32_t arch_irq_lock(void)
@@ -129,33 +168,86 @@ uint32_t arch_irq_lock(void)
 
 void arch_irq_unlock(uint32_t key)
 {
+    KERNEL_ASSERT(irq_depth > 0u && key == irq_depth - 1u);
     irq_depth = key;
 }
 
-void arch_idle_sleep(uint32_t ticks)
+uint64_t arch_counter_read(void)
 {
-    if (ticks == 0)
-    {
-        ticks = 1;
+    if (host_fake_clock_on) {
+        return host_fake_now;
     }
-    struct timespec req;
-    req.tv_sec = (time_t)(ticks / TICK_HZ);
-    req.tv_nsec = (long)((ticks % TICK_HZ) * (1000000000L / TICK_HZ));
-    syscall(SYS_clock_nanosleep, CLOCK_MONOTONIC, 0, &req, NULL);
-}
-
-uint32_t arch_tick_now(void)
-{
     struct timespec now;
     host_read_monotonic(&now);
-    int64_t sec = (int64_t)now.tv_sec - (int64_t)boot_time.tv_sec;
+    int64_t sec  = (int64_t)now.tv_sec - (int64_t)boot_time.tv_sec;
     int64_t nsec = (int64_t)now.tv_nsec - (int64_t)boot_time.tv_nsec;
-    int64_t total_ns = sec * 1000000000LL + nsec;
-    if (total_ns <= 0)
-    {
-        return 0;
+    if (sec < 0) {
+        return 0ULL;
     }
-    return (uint32_t)(total_ns / (1000000000LL / TICK_HZ));
+    int64_t total_ns = sec * 1000000000LL + nsec;
+    if (total_ns <= 0) {
+        return 0ULL;
+    }
+    return ((uint64_t)total_ns * COUNTER_HZ) / 1000000000ULL;
+}
+
+void arch_deadline_set(uint64_t abs_tick)
+{
+    host_deadline_target   = abs_tick;
+    host_deadline_is_armed = 1u;
+}
+
+void arch_deadline_disable(void)
+{
+    host_deadline_is_armed = 0u;
+    host_deadline_target   = 0ULL;
+}
+
+int arch_deadline_pending(void)
+{
+    if (host_pending_irq) {
+        host_pending_irq = 0u;
+        return 1;
+    }
+    if (host_deadline_is_armed && arch_counter_read() >= host_deadline_target) {
+        return 1;
+    }
+    return 0;
+}
+
+void arch_idle_wait(void)
+{
+    uint32_t saved_depth = irq_depth;
+    irq_depth            = 0u;
+
+    if (host_fake_clock_on) {
+        if (host_idle_step_cb) {
+            host_idle_step_cb();
+        } else if (host_deadline_is_armed && host_fake_now < host_deadline_target) {
+            host_fake_now = host_deadline_target;
+        }
+        host_deadline_is_armed = 0u;
+        irq_depth              = saved_depth;
+        return;
+    }
+
+    uint64_t wait_ticks = 1000ULL; /* 1 ms fallback when no deadline armed */
+    uint64_t now        = arch_counter_read();
+    if (host_deadline_is_armed) {
+        wait_ticks = (host_deadline_target > now) ? (host_deadline_target - now) : 0ULL;
+    }
+    if (wait_ticks > 0ULL) {
+        struct timespec req;
+        uint64_t        ns_total = (wait_ticks * 1000000000ULL) / COUNTER_HZ;
+        if (ns_total == 0ULL) {
+            ns_total = 1000ULL;
+        }
+        req.tv_sec  = (time_t)(ns_total / 1000000000ULL);
+        req.tv_nsec = (long)(ns_total % 1000000000ULL);
+        (void)syscall(SYS_clock_nanosleep, CLOCK_MONOTONIC, 0, &req, NULL);
+    }
+    host_deadline_is_armed = 0u;
+    irq_depth              = saved_depth;
 }
 
 __attribute__((weak)) uint32_t *arch_prepare_next_task(uint32_t *current_sp)
@@ -164,18 +256,12 @@ __attribute__((weak)) uint32_t *arch_prepare_next_task(uint32_t *current_sp)
 }
 
 #if ENABLE_STACK_GUARD
-/** @brief Magic canary word placed at the bottom of `uc_stack` to detect overflow. */
 #define STACK_GUARD_CANARY 0xA5A55A5Au
 
-/**
- * @brief Computes the host stack-guard canary address immediately above `host_frame_t`.
- * @param stack_base Lowest address of the allocated task stack buffer.
- * @return Byte address of the 4-byte canary word at the bottom of `uc_stack`.
- */
 static uintptr_t host_stack_guard_addr(const void *stack_base)
 {
-    uintptr_t aligned = ((uintptr_t)stack_base + 15u) & ~(uintptr_t)15u;
-    size_t hdr_bytes = (sizeof(host_frame_t) + 15u) & ~(size_t)15u;
+    uintptr_t aligned   = ((uintptr_t)stack_base + 15u) & ~(uintptr_t)15u;
+    size_t    hdr_bytes = (sizeof(host_frame_t) + 15u) & ~(size_t)15u;
     return aligned + hdr_bytes;
 }
 
