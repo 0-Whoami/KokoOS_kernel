@@ -41,18 +41,24 @@ TARGET_HOST    := 0
 TARGET_ARMV7EM := 1
 endif
 
+SET_TOOL = $(if $(filter command line environment,$(origin $(1))),,$(eval $(1) := $(2)))
+
 ifeq ($(TOOLCHAIN),clang)
 LLVM_FLAG := $(if $(LLVM_TRIPLE),--target=$(LLVM_TRIPLE),)
-CC  ?= clang $(LLVM_FLAG)
-AS  ?= clang $(LLVM_FLAG)
-AR  ?= llvm-ar
+$(call SET_TOOL,CC,clang $(LLVM_FLAG))
+$(call SET_TOOL,AS,clang $(LLVM_FLAG))
+$(call SET_TOOL,AR,$(if $(shell command -v llvm-ar 2>/dev/null),llvm-ar,$(CROSS_COMPILE)ar))
 else
-CC  ?= $(CROSS_COMPILE)gcc
-AS  ?= $(CROSS_COMPILE)gcc
-AR  ?= $(CROSS_COMPILE)ar
+$(call SET_TOOL,CC,$(CROSS_COMPILE)gcc)
+$(call SET_TOOL,AS,$(CROSS_COMPILE)gcc)
+ifeq ($(ENABLE_LTO),1)
+$(call SET_TOOL,AR,$(CROSS_COMPILE)gcc-ar)
+else
+$(call SET_TOOL,AR,$(CROSS_COMPILE)ar)
+endif
 endif
 
-OUT_DIR           ?= build/$(TARGET)
+OUT_DIR           ?= build/$(TARGET)/$(TOOLCHAIN)/$(BUILD)
 OBJ_DIR           := $(OUT_DIR)/obj
 KERNEL_CONFIG_INC ?= $(OUT_DIR)/config_include
 KERNEL_LIB        := $(OUT_DIR)/libkernel.a
@@ -122,7 +128,42 @@ modules-list:
 
 FORCE:
 
-$(KERNEL_CONFIG_INC)/config.h: FORCE
+KCFG_SIG := $(TARGET_HOST):$(TARGET_ARMV7EM):$(BUILD_DEBUG):$(ENABLE_SYNC):$(ENABLE_DYN_TASK):$(ENABLE_TASK_JOIN):$(ENABLE_TASK_ERRNO):$(ENABLE_STACK_GUARD):$(ENABLE_PERIODIC_TICK)
+KBUILD_SIG := $(TARGET)|$(BUILD)|$(TOOLCHAIN)|$(KCFG_SIG)|$(ENABLE_LTO)|$(KERNEL_MODULES)|CC=$(CC)|CC_VERSION=$(shell $(CC) --version 2>/dev/null | sed -n '1p')|AS=$(AS)|AR=$(AR)|CFLAGS=$(CFLAGS)|HAL_CFLAGS=$(HAL_CFLAGS)|ASFLAGS=$(ASFLAGS)|LDFLAGS=$(LDFLAGS)
+KBUILD_SIG_FILE := $(OUT_DIR)/.kernel-build.sig
+
+ifneq ($(filter clean,$(MAKECMDGOALS)),clean)
+KBUILD_PREV := $(if $(wildcard $(KBUILD_SIG_FILE)),$(file < $(KBUILD_SIG_FILE)),)
+ifneq ($(KBUILD_SIG),$(KBUILD_PREV))
+$(shell mkdir -p $(OUT_DIR))
+$(file >$(KBUILD_SIG_FILE),$(KBUILD_SIG))
+endif
+endif
+
+# Standalone kernel builds own KERNEL_CONFIG_INC under build/; parent OS builds supply a prebuilt config.h.
+ifeq ($(origin KERNEL_CONFIG_INC),file)
+ifneq ($(filter-out clean modules-list,$(if $(MAKECMDGOALS),$(MAKECMDGOALS),all)),)
+KCFG_PREV := $(if $(wildcard $(KERNEL_CONFIG_INC)/.config.sig),$(file < $(KERNEL_CONFIG_INC)/.config.sig),)
+ifneq ($(KCFG_SIG),$(KCFG_PREV))
+$(shell mkdir -p $(KERNEL_CONFIG_INC))
+$(file >$(KERNEL_CONFIG_INC)/.config.sig,$(KCFG_SIG))
+$(file >$(KERNEL_CONFIG_INC)/config.h,#ifndef CONFIG_H)
+$(file >>$(KERNEL_CONFIG_INC)/config.h,#define CONFIG_H)
+$(file >>$(KERNEL_CONFIG_INC)/config.h,#define TARGET_HOST $(TARGET_HOST))
+$(file >>$(KERNEL_CONFIG_INC)/config.h,#define TARGET_ARMV7EM $(TARGET_ARMV7EM))
+$(file >>$(KERNEL_CONFIG_INC)/config.h,#define BUILD_DEBUG $(BUILD_DEBUG))
+$(file >>$(KERNEL_CONFIG_INC)/config.h,#define ENABLE_SYNC $(ENABLE_SYNC))
+$(file >>$(KERNEL_CONFIG_INC)/config.h,#define ENABLE_DYN_TASK $(ENABLE_DYN_TASK))
+$(file >>$(KERNEL_CONFIG_INC)/config.h,#define ENABLE_TASK_JOIN $(ENABLE_TASK_JOIN))
+$(file >>$(KERNEL_CONFIG_INC)/config.h,#define ENABLE_TASK_ERRNO $(ENABLE_TASK_ERRNO))
+$(file >>$(KERNEL_CONFIG_INC)/config.h,#define ENABLE_STACK_GUARD $(ENABLE_STACK_GUARD))
+$(file >>$(KERNEL_CONFIG_INC)/config.h,#define ENABLE_PERIODIC_TICK $(ENABLE_PERIODIC_TICK))
+$(file >>$(KERNEL_CONFIG_INC)/config.h,#endif)
+endif
+endif
+endif
+
+$(KERNEL_CONFIG_INC)/config.h: Makefile
 	@mkdir -p $(dir $@)
 	@printf '%s\n' \
 		'#ifndef CONFIG_H' \
@@ -138,16 +179,17 @@ $(KERNEL_CONFIG_INC)/config.h: FORCE
 		'#define ENABLE_PERIODIC_TICK $(ENABLE_PERIODIC_TICK)' \
 		'#endif' > $@.tmp
 	@cmp -s $@.tmp $@ || mv $@.tmp $@; rm -f $@.tmp
+	$(file >$(KERNEL_CONFIG_INC)/.config.sig,$(KCFG_SIG))
 
-$(OBJ_DIR)/arch/$(CPU_ARCH)/%.o: arch/$(CPU_ARCH)/%.c $(KERNEL_CONFIG_INC)/config.h
+$(OBJ_DIR)/arch/$(CPU_ARCH)/%.o: arch/$(CPU_ARCH)/%.c $(KERNEL_CONFIG_INC)/config.h $(KBUILD_SIG_FILE)
 	@mkdir -p $(dir $@)
 	@$(CC) $(HAL_CFLAGS) $(INC_FLAGS) -MMD -MP -c $< -o $@
 
-$(OBJ_DIR)/%.o: %.c $(KERNEL_CONFIG_INC)/config.h
+$(OBJ_DIR)/%.o: %.c $(KERNEL_CONFIG_INC)/config.h $(KBUILD_SIG_FILE)
 	@mkdir -p $(dir $@)
 	@$(CC) $(CFLAGS) $(INC_FLAGS) -MMD -MP -c $< -o $@
 
-$(OBJ_DIR)/%.o: %.S $(KERNEL_CONFIG_INC)/config.h
+$(OBJ_DIR)/%.o: %.S $(KERNEL_CONFIG_INC)/config.h $(KBUILD_SIG_FILE)
 	@mkdir -p $(dir $@)
 	@$(AS) $(ASFLAGS) $(INC_FLAGS) -MMD -MP -c $< -o $@
 

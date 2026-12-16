@@ -11,8 +11,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/** @brief Sentinel task slot index indicating no task or empty queue link (`MAX_TASKS <= 254`). */
-#define TASK_NONE 0xFFu
+/** @brief Sentinel task slot index indicating no task or empty queue link (`0` = idle / none; user tasks use `1..MAX_TASKS-1`). */
+#define TASK_NONE 0u
 
 /** @brief Opaque native task identifier (`0` = idle, `1..MAX_TASKS-1` = user tasks). */
 typedef uint16_t task_id_t;

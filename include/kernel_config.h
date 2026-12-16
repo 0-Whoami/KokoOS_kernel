@@ -216,8 +216,8 @@ _Static_assert(!ENABLE_PERIODIC_TICK || (TICK_HZ >= 1u && TICK_HZ <= COUNTER_HZ)
                "TICK_HZ must be in [1, COUNTER_HZ] when ENABLE_PERIODIC_TICK=1");
 _Static_assert(MAX_PRIORITIES >= 2 && MAX_PRIORITIES <= 32,
                "MAX_PRIORITIES must be in [2, 32] for 32-bit bitmap");
-_Static_assert(MAX_TASKS >= 2 && MAX_TASKS <= 254,
-               "MAX_TASKS must be in [2, 254] (0xFF is TASK_NONE sentinel)");
+_Static_assert(MAX_TASKS >= 2 && MAX_TASKS <= 255,
+               "MAX_TASKS must be in [2, 255] (slot 0 is idle / TASK_NONE sentinel)");
 _Static_assert(MAX_DYNAMIC_TASKS >= 0 && MAX_DYNAMIC_TASKS < MAX_TASKS,
                "MAX_DYNAMIC_TASKS must be in [0, MAX_TASKS - 1]");
 _Static_assert(!ENABLE_DYN_TASK || MAX_DYNAMIC_TASKS >= 1,

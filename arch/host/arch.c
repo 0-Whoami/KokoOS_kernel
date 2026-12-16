@@ -188,7 +188,11 @@ uint64_t arch_counter_read(void)
     if (total_ns <= 0) {
         return 0ULL;
     }
+#if COUNTER_HZ == 1000000ULL
+    return (uint64_t)total_ns / 1000ULL;
+#else
     return ((uint64_t)total_ns * COUNTER_HZ) / 1000000000ULL;
+#endif
 }
 
 void arch_deadline_set(uint64_t abs_tick)
@@ -238,7 +242,11 @@ void arch_idle_wait(void)
     }
     if (wait_ticks > 0ULL) {
         struct timespec req;
+#if COUNTER_HZ == 1000000ULL
+        uint64_t        ns_total = wait_ticks * 1000ULL;
+#else
         uint64_t        ns_total = (wait_ticks * 1000000000ULL) / COUNTER_HZ;
+#endif
         if (ns_total == 0ULL) {
             ns_total = 1000ULL;
         }

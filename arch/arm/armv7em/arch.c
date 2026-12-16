@@ -4,7 +4,14 @@
  */
 
 #include "arch.h"
-#include "../../src/sched_internal.h"
+#include "../../../src/sched_internal.h"
+
+/** @brief Cortex-M SysTick vector handler. */
+void SysTick_Handler(void);
+#if HAS_MPU
+/** @brief Cortex-M MemoryManagement fault handler for MPU stack-guard violation. */
+void MemManage_Handler(void);
+#endif
 
 #define SCB_SHPR3_ADDR 0xE000ED20u
 #define SCB_SHCSR_ADDR 0xE000ED24u

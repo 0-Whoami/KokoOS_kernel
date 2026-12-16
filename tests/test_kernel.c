@@ -505,9 +505,74 @@ static void *stack_guard_test_driver(void *arg)
 }
 #endif
 
+static void *audit_fake_sleep_worker(void *arg)
+{
+    (void)arg;
+    /* Yield twice with empty sleep queue before arming a timed sleep. */
+    task_yield();
+    task_yield();
+
+    mutex_t zero_mtx = MUTEX_INITIALIZER;
+    mutex_t mtx2     = MUTEX_INITIALIZER;
+    ASSERT_TRUE(mutex_unlock(&zero_mtx) == K_EPERM);
+    ASSERT_TRUE(mutex_lock(&zero_mtx) == K_OK);
+    ASSERT_TRUE(mutex_lock(&mtx2) == K_OK);
+    ASSERT_TRUE(sched_current()->priority == sched_current()->base_priority);
+    ASSERT_TRUE(mutex_unlock(&mtx2) == K_OK);
+    ASSERT_TRUE(mutex_unlock(&zero_mtx) == K_OK);
+    ASSERT_TRUE(mutex_destroy(&zero_mtx) == K_OK);
+    ASSERT_TRUE(sched_current()->priority == sched_current()->base_priority);
+
+    ASSERT_TRUE(task_sleep_ticks(15ULL) == K_OK);
+    ASSERT_TRUE(time_now_ticks() >= 15ULL);
+    ASSERT_TRUE(time_now_us() >= 15ULL);
+    return NULL;
+}
+
+static void test_audit_invariants(void)
+{
+    mutex_t zero_mtx;
+    cond_t  zero_cond;
+    memset(&zero_mtx, 0, sizeof(zero_mtx));
+    memset(&zero_cond, 0, sizeof(zero_cond));
+
+    /* All-bits-zero mutex/condvar invariants replace lazy init flags. */
+    ASSERT_TRUE(mutex_unlock(&zero_mtx) == K_EPERM);
+    ASSERT_TRUE(mutex_destroy(&zero_mtx) == K_OK);
+    ASSERT_TRUE(cond_destroy(&zero_cond) == K_OK);
+
+    /* Public Category A boundary checks remain enforced in release builds. */
+    ASSERT_TRUE(mutex_init(NULL) == K_EINVAL);
+    ASSERT_TRUE(mutex_destroy(NULL) == K_EINVAL);
+    ASSERT_TRUE(mutex_lock(NULL) == K_EINVAL);
+    ASSERT_TRUE(mutex_trylock(NULL) == K_EINVAL);
+    ASSERT_TRUE(mutex_unlock(NULL) == K_EINVAL);
+    ASSERT_TRUE(cond_init(NULL) == K_EINVAL);
+    ASSERT_TRUE(cond_destroy(NULL) == K_EINVAL);
+    ASSERT_TRUE(cond_wait(NULL, &zero_mtx) == K_EINVAL);
+    ASSERT_TRUE(cond_wait(&zero_cond, NULL) == K_EINVAL);
+    ASSERT_TRUE(cond_wait_timeout_us(NULL, &zero_mtx, 1u) == K_EINVAL);
+    ASSERT_TRUE(cond_signal(NULL) == K_EINVAL);
+    ASSERT_TRUE(cond_broadcast(NULL) == K_EINVAL);
+    ASSERT_TRUE(time_us_to_ticks(100ULL, NULL) == K_EINVAL);
+
+    uint64_t ticks = 0ULL;
+    ASSERT_TRUE(time_us_to_ticks(123456ULL, &ticks) == K_OK);
+    ASSERT_TRUE(ticks == 123456ULL);
+
+    arch_host_fake_clock_enable(1);
+    sched_init();
+    task_id_t aid = 0u;
+    ASSERT_TRUE(task_create_static(&dl_t1_tcb, dl_t1_stack, sizeof(dl_t1_stack),
+                                   6u, 1u, audit_fake_sleep_worker, NULL, &aid) == K_OK);
+    sched_start();
+    arch_host_fake_clock_enable(0);
+}
+
 int main(void)
 {
     test_accel_primitives();
+    test_audit_invariants();
     test_tickless_fake_clock_suite();
 
     /* Round-robin rotation under fake clock */

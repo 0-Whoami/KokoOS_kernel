@@ -8,6 +8,12 @@
 
 #if ENABLE_DYN_TASK
 
+/** @brief Sentinel dynamic pool index indicating allocation failure (`dyn_tasks[]` is 0-indexed). */
+#define DYN_IDX_NONE 0xFFu
+
+_Static_assert(MAX_DYNAMIC_TASKS <= 254,
+               "MAX_DYNAMIC_TASKS must fit below DYN_IDX_NONE (0xFF)");
+
 /** @brief Pool of dynamically allocated TCBs (`TASK_UNUSED` when free). */
 static task_t dyn_tasks[MAX_DYNAMIC_TASKS];
 
@@ -27,7 +33,7 @@ static uint8_t alloc_dyn_idx(void)
 {
 #if MAX_DYNAMIC_TASKS <= 32
     if (free_dyn_mask == 0u) {
-        return TASK_NONE;
+        return DYN_IDX_NONE;
     }
     uint8_t idx = (uint8_t)arch_count_trailing_zeros32(free_dyn_mask);
     free_dyn_mask &= ~(1u << idx);
@@ -38,7 +44,7 @@ static uint8_t alloc_dyn_idx(void)
             return i;
         }
     }
-    return TASK_NONE;
+    return DYN_IDX_NONE;
 #endif
 }
 
@@ -77,7 +83,7 @@ int task_create(task_id_t *out_id, void *stack_addr, size_t stack_bytes,
 
     uint32_t key     = arch_irq_lock();
     uint8_t  dyn_idx = alloc_dyn_idx();
-    if (dyn_idx == TASK_NONE) {
+    if (dyn_idx == DYN_IDX_NONE) {
         arch_irq_unlock(key);
         return K_EAGAIN;
     }
