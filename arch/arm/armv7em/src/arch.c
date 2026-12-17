@@ -121,7 +121,7 @@ void arch_idle_wait(void)
 void MemManage_Handler(void)
 {
 #if ENABLE_STACK_GUARD
-    sched_overflow_notify(sched_current_task);
+    sched_overflow_notify(sched_ctx.current);
 #endif
     arch_stop_scheduler();
 }

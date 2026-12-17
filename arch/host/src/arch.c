@@ -15,9 +15,27 @@
 #include <stdint.h>
 #include <sys/syscall.h>
 #include <time.h>
+#if !defined(__x86_64__) || defined(__ILP32__)
 #include <ucontext.h>
+#endif
 #include <unistd.h>
 
+#if defined(__x86_64__) && !defined(__ILP32__)
+/** @brief Fast x86_64 SysV ABI callee-saved context frame placed at stack base. */
+typedef struct {
+    void *rsp;                /**< Saved stack pointer. */
+    void *(*entry)(void *);   /**< Task wrapper entry point. */
+    void *arg;                /**< Opaque argument passed to @ref entry. */
+    void (*on_exit)(void *);  /**< Exit callback invoked with return value. */
+    uint32_t saved_irq_depth; /**< Per-fiber `irq_depth` preserved across switches. */
+} host_frame_t;
+
+void host_x86_64_swap(void **from_rsp, void *to_rsp);
+void host_x86_64_trampoline(void);
+void host_x86_64_entry(void *raw);
+
+static void           *boot_rsp;
+#else
 /**
  * @brief Per-task execution metadata stored at the aligned base of a host task stack buffer.
  */
@@ -33,6 +51,7 @@ _Static_assert(offsetof(host_frame_t, context) == 0,
                "context must be first member of host_frame_t");
 
 static ucontext_t      boot_context;
+#endif
 static struct timespec boot_time;
 static uint32_t        irq_depth;
 
@@ -48,6 +67,17 @@ static void host_read_monotonic(struct timespec *ts)
     clock_gettime(CLOCK_MONOTONIC, ts);
 }
 
+#if defined(__x86_64__) && !defined(__ILP32__)
+void host_x86_64_entry(void *raw)
+{
+    host_frame_t *frame = (host_frame_t *)raw;
+    irq_depth           = frame->saved_irq_depth;
+    void         *ret   = frame->entry(frame->arg);
+    if (frame->on_exit) {
+        frame->on_exit(ret);
+    }
+}
+#else
 static void host_task_trampoline(uint32_t hi, uint32_t lo)
 {
     uintptr_t     raw   = ((uintptr_t)hi << 32) | (uintptr_t)lo;
@@ -58,6 +88,7 @@ static void host_task_trampoline(uint32_t hi, uint32_t lo)
         frame->on_exit(ret);
     }
 }
+#endif
 
 void arch_host_fake_clock_enable(int enable)
 {
@@ -110,18 +141,33 @@ uint32_t *arch_stack_init(void *stack_base, size_t stack_bytes,
                           void (*on_exit)(void *))
 {
     uintptr_t     aligned   = ((uintptr_t)stack_base + 15u) & ~(uintptr_t)15u;
-    size_t        pad       = (size_t)(aligned - (uintptr_t)stack_base);
     host_frame_t *frame     = (host_frame_t *)aligned;
+    frame->entry            = entry;
+    frame->arg              = arg;
+    frame->on_exit          = on_exit;
+    frame->saved_irq_depth  = 0u;
+
+#if defined(__x86_64__) && !defined(__ILP32__)
+    uintptr_t sp_top = ((uintptr_t)stack_base + stack_bytes) & ~(uintptr_t)15u;
+    uint64_t *sp     = (uint64_t *)sp_top;
+    *(--sp) = 0ULL;
+    *(--sp) = (uint64_t)(uintptr_t)host_x86_64_trampoline;
+    *(--sp) = 0ULL; /* rbp */
+    *(--sp) = 0ULL; /* rbx */
+    *(--sp) = (uint64_t)(uintptr_t)frame; /* r12 -> trampoline passes as rdi */
+    *(--sp) = 0ULL; /* r13 */
+    *(--sp) = 0ULL; /* r14 */
+    *(--sp) = 0ULL; /* r15 */
+    frame->rsp = (void *)sp;
+    return (uint32_t *)frame;
+#else
+    size_t        pad       = (size_t)(aligned - (uintptr_t)stack_base);
     size_t        hdr_bytes = (sizeof(host_frame_t) + 15u) & ~(size_t)15u;
 
     getcontext(&frame->context);
     frame->context.uc_stack.ss_sp   = (uint8_t *)aligned + hdr_bytes;
     frame->context.uc_stack.ss_size = stack_bytes - pad - hdr_bytes;
     frame->context.uc_link          = NULL;
-    frame->entry                    = entry;
-    frame->arg                      = arg;
-    frame->on_exit                  = on_exit;
-    frame->saved_irq_depth          = 0u;
 
     uintptr_t ptr = (uintptr_t)frame;
     uint32_t  hi  = (uint32_t)(ptr >> 32);
@@ -129,13 +175,18 @@ uint32_t *arch_stack_init(void *stack_base, size_t stack_bytes,
     makecontext(&frame->context, (void (*)(void))host_task_trampoline, 2, hi, lo);
 
     return (uint32_t *)&frame->context;
+#endif
 }
 
 void arch_start_first_task(uint32_t *first_sp)
 {
     host_frame_t *next = (host_frame_t *)first_sp;
     irq_depth          = next->saved_irq_depth;
+#if defined(__x86_64__) && !defined(__ILP32__)
+    host_x86_64_swap(&boot_rsp, next->rsp);
+#else
     swapcontext(&boot_context, &next->context);
+#endif
 }
 
 void arch_switch_context(uint32_t **from_sp, uint32_t *to_sp)
@@ -145,13 +196,22 @@ void arch_switch_context(uint32_t **from_sp, uint32_t *to_sp)
     if (prev != next) {
         prev->saved_irq_depth = irq_depth;
         irq_depth             = next->saved_irq_depth;
+#if defined(__x86_64__) && !defined(__ILP32__)
+        host_x86_64_swap(&prev->rsp, next->rsp);
+#else
         swapcontext(&prev->context, &next->context);
+#endif
     }
 }
 
 _Noreturn void arch_stop_scheduler(void)
 {
+#if defined(__x86_64__) && !defined(__ILP32__)
+    void *unused_rsp = NULL;
+    host_x86_64_swap(&unused_rsp, boot_rsp);
+#else
     setcontext(&boot_context);
+#endif
     __builtin_unreachable();
 }
 

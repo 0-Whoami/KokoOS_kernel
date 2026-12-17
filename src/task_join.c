@@ -42,7 +42,7 @@ int task_join(task_id_t id, void **out_value)
 
     uint32_t key    = arch_irq_lock();
     task_t  *target = sched_tcb((uint8_t)id);
-    if (!target || target == sched_current_task || target->state == TASK_UNUSED ||
+    if (!target || target == sched_ctx.current || target->state == TASK_UNUSED ||
         (target->flags & TASK_FLAG_DETACHED)) {
         arch_irq_unlock(key);
         return -EINVAL;
@@ -53,8 +53,8 @@ int task_join(task_id_t id, void **out_value)
             arch_irq_unlock(key);
             return -EINVAL;
         }
-        target->joiner            = sched_current_task->id;
-        sched_current_task->state = TASK_BLOCKED;
+        target->joiner          = sched_ctx.current->id;
+        sched_ctx.current->state = TASK_BLOCKED;
         sched_reschedule_locked();
     }
 

@@ -12,10 +12,14 @@
 #include <kernel/time.h>
 #include <kernel/waitq.h>
 
-/** @brief Currently executing task TCB (`NULL` before sched_start()). */
-extern task_t *sched_current_task;
-/** @brief Task TCB queued for deferred ARM PendSV context switch (`NULL` if none). */
-extern task_t *sched_pending_next_task;
+/** @brief Consolidated active/pending task pointers (`current` + ARM PendSV `pending`). */
+typedef struct sched_ctx {
+    task_t *current; /**< Currently executing task TCB (`NULL` before sched_start()). */
+    task_t *pending; /**< Task TCB queued for deferred ARM PendSV context switch (`NULL` if none). */
+} sched_ctx_t;
+
+/** @brief Active scheduler execution context. */
+extern sched_ctx_t sched_ctx;
 
 /** @brief Idle hook callback type invoked outside kernel IRQ lock around idle sleep. */
 typedef void (*sched_idle_hook_t)(void);
@@ -30,7 +34,7 @@ void sched_start(void);
 
 static inline task_t *sched_current(void)
 {
-    return sched_current_task;
+    return sched_ctx.current;
 }
 
 task_t *sched_task(uint8_t id);

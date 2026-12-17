@@ -11,7 +11,7 @@ KERNEL_MOD_SRC_task_errno  := src/task_errno.c
 KERNEL_MOD_SRC_stack_guard := src/stack_guard.c
 
 KERNEL_ARCH_C_SRCS_host        := arch/host/src/arch.c
-KERNEL_ARCH_S_SRCS_host        :=
+KERNEL_ARCH_S_SRCS_host        := arch/host/src/context_x86_64.S
 KERNEL_ARCH_C_SRCS_arm/armv7em := arch/arm/armv7em/src/arch.c
 KERNEL_ARCH_S_SRCS_arm/armv7em := arch/arm/armv7em/src/context.S
 

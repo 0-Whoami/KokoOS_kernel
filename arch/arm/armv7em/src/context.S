@@ -13,8 +13,7 @@
 #if HAS_MPU || ENABLE_STACK_GUARD
     .extern arch_prepare_next_task
 #else
-    .extern sched_current_task
-    .extern sched_pending_next_task
+    .extern sched_ctx
 #endif
 
     .text
@@ -77,18 +76,15 @@ PendSV_Handler:
     bl arch_prepare_next_task
     pop {r2, lr}
 #else
-    ldr r1, =sched_current_task
-    ldr r3, [r1]                /* r3 = sched_current_task */
-    cbz r3, 1f
-    str r0, [r3]                /* sched_current_task->stack_ptr = r0 */
-1:
-    ldr r12, =sched_pending_next_task
-    ldr r3, [r12]               /* r3 = sched_pending_next_task */
+    ldr r1, =sched_ctx
+    ldr r3, [r1, #0]            /* r3 = sched_ctx.current (non-NULL post sched_start) */
+    str r0, [r3]                /* sched_ctx.current->stack_ptr = r0 */
+    ldr r3, [r1, #4]            /* r3 = sched_ctx.pending */
     cbz r3, 2f
-    str r3, [r1]                /* sched_current_task = sched_pending_next_task */
-    movs r1, #0
-    str r1, [r12]               /* sched_pending_next_task = NULL */
-    ldr r0, [r3]                /* r0 = sched_current_task->stack_ptr */
+    str r3, [r1, #0]            /* sched_ctx.current = sched_ctx.pending */
+    movs r12, #0
+    str r12, [r1, #4]           /* sched_ctx.pending = NULL */
+    ldr r0, [r3]                /* r0 = sched_ctx.current->stack_ptr */
 2:
 #endif
 #if HAS_FPU

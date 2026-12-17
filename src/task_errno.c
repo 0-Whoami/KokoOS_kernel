@@ -12,7 +12,7 @@ int sched_boot_errno;
 
 int *task_errno_ptr(void)
 {
-    return sched_current_task ? &sched_current_task->task_errno : &sched_boot_errno;
+    return sched_ctx.current ? &sched_ctx.current->task_errno : &sched_boot_errno;
 }
 
 #endif /* ENABLE_TASK_ERRNO */
