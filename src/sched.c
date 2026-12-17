@@ -725,7 +725,7 @@ int task_sleep_ticks(tick_t ticks)
     return EOK;
 }
 
-int task_sleep_us(uint64_t us)
+int (task_sleep_us)(uint64_t us)
 {
     if (us == 0ULL) {
         task_yield();

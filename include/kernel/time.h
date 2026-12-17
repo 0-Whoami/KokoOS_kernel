@@ -108,6 +108,21 @@ int task_sleep_ticks(tick_t ticks);
  */
 int task_sleep_us(uint64_t us);
 
+/** @brief Maximum representable microsecond duration within `TICK_MAX_DELAY`. */
+#define TIME_MAX_DELAY_US ((uint64_t)TICK_MAX_DELAY / (uint64_t)TICKS_PER_US)
+
+#if !defined(__cplusplus) && (defined(__GNUC__) || defined(__clang__))
+/** @brief Checked `task_sleep_us` macro rejecting out-of-range compile-time constants. */
+#define task_sleep_us(us) (__extension__({                                        \
+    uint64_t _k_us = (uint64_t)(us);                                              \
+    _Static_assert(                                                               \
+        __builtin_choose_expr(__builtin_constant_p(us), (uint64_t)(us), 0ULL) <=  \
+            TIME_MAX_DELAY_US,                                                    \
+        "Constant task_sleep_us() argument exceeds TICK_MAX_DELAY");              \
+    (task_sleep_us)(_k_us);                                                       \
+}))
+#endif
+
 /**
  * @brief Suspends the calling task for @p ms milliseconds (`0` yields).
  *
@@ -117,8 +132,20 @@ int task_sleep_us(uint64_t us);
  */
 static inline int task_sleep_ms(uint32_t ms)
 {
-    return task_sleep_us((uint64_t)ms * 1000ULL);
+    return (task_sleep_us)((uint64_t)ms * 1000ULL);
 }
+
+#if !defined(__cplusplus) && (defined(__GNUC__) || defined(__clang__))
+/** @brief Checked `task_sleep_ms` macro rejecting out-of-range compile-time constants. */
+#define task_sleep_ms(ms) (__extension__({                                        \
+    uint32_t _k_ms = (uint32_t)(ms);                                              \
+    _Static_assert(                                                               \
+        __builtin_choose_expr(__builtin_constant_p(ms),                         \
+                              (uint64_t)(ms) * 1000ULL, 0ULL) <= TIME_MAX_DELAY_US,\
+        "Constant task_sleep_ms() argument exceeds TICK_MAX_DELAY");              \
+    (task_sleep_ms)(_k_ms);                                                       \
+}))
+#endif
 
 #ifdef __cplusplus
 }
