@@ -7,9 +7,11 @@ KERNEL_MODULES ?=
 TOOLCHAIN      ?= gcc
 ENABLE_LTO     ?= 0
 
+include module.mk
+
 VALID_TARGETS := host armv7em_qemu
 VALID_BUILDS  := debug release
-VALID_MODULES := sync dyn_task join task_errno stack_guard periodic_tick
+VALID_MODULES := $(KERNEL_VALID_MODULES)
 
 ifeq ($(filter $(TARGET),$(VALID_TARGETS)),)
 $(error Unsupported TARGET='$(TARGET)'; expected one of: $(VALID_TARGETS))
@@ -102,15 +104,8 @@ MOD_FLAG_DEFS := \
 	-DENABLE_PERIODIC_TICK=$(ENABLE_PERIODIC_TICK)
 
 # Only compile selected module .c files (unselected modules are never compiled)
-MODULE_MAP_sync          := modules/sync.c
-MODULE_MAP_dyn_task      := modules/dyn_task.c
-MODULE_MAP_join          := modules/task_join.c
-MODULE_MAP_task_errno    := modules/task_errno.c
-MODULE_MAP_stack_guard   := modules/stack_guard.c
-MODULE_MAP_periodic_tick := modules/periodic_tick.c
-
-SELECTED_MOD_SRCS := $(foreach m,$(KERNEL_MODULES),$(MODULE_MAP_$(m)))
-CORE_SRCS         := src/sched.c $(wildcard arch/$(CPU_ARCH)/*.c arch/$(CPU_ARCH)/*.S)
+SELECTED_MOD_SRCS := $(foreach m,$(KERNEL_MODULES),$(KERNEL_MOD_SRC_$(m)))
+CORE_SRCS         := $(KERNEL_CORE_SRCS) $(KERNEL_ARCH_C_SRCS_$(CPU_ARCH)) $(KERNEL_ARCH_S_SRCS_$(CPU_ARCH))
 ALL_SRCS          := $(CORE_SRCS) $(SELECTED_MOD_SRCS)
 OBJS              := $(patsubst %,$(OBJ_DIR)/%.o,$(basename $(ALL_SRCS)))
 DEPS              := $(OBJS:.o=.d) $(OBJ_DIR)/tests/test_kernel.d $(OBJ_DIR)/tests/bench_kernel.d
