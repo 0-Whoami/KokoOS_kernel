@@ -3,7 +3,6 @@
  * @brief Standalone kernel and acceleration microbenchmark suite using native kernel APIs.
  */
 
-#include "accel.h"
 #include "arch.h"
 #include "sched.h"
 #include "kernel_sync.h"
@@ -20,8 +19,6 @@ extern int clock_gettime(int clk_id, struct timespec *tp);
 
 #define BENCH_SAMPLES 25
 #define BENCH_WARMUP  5
-
-static volatile uintptr_t bench_sink;
 
 static inline uint64_t bench_now(void)
 {
@@ -75,29 +72,6 @@ static void bench_calibration(void)
         }
     }
     report_stats("calib_empty_loop", samples, BENCH_SAMPLES, iters);
-}
-
-static void bench_accel_crc32(void)
-{
-    static uint8_t buf[1024];
-    for (size_t i = 0u; i < sizeof(buf); i++) {
-        buf[i] = (uint8_t)(i * 17u + 3u);
-    }
-    uint64_t       samples[BENCH_SAMPLES];
-    const uint32_t iters = 200u;
-    for (int s = -BENCH_WARMUP; s < BENCH_SAMPLES; s++) {
-        uint32_t crc = 0u;
-        uint64_t t0  = bench_now();
-        for (uint32_t i = 0u; i < iters; i++) {
-            crc = accel_crc32(crc, buf, sizeof(buf));
-        }
-        uint64_t dt = bench_now() - t0;
-        bench_sink  = crc;
-        if (s >= 0) {
-            samples[s] = dt;
-        }
-    }
-    report_stats("accel_crc32_1024B", samples, BENCH_SAMPLES, iters);
 }
 
 static MUTEX_DEFINE(bench_mtx);
@@ -226,7 +200,6 @@ int main(void)
 {
     printf("Kernel Microbenchmarks (COUNTER_HZ=%llu)\n", (unsigned long long)COUNTER_HZ);
     bench_calibration();
-    bench_accel_crc32();
 
     sched_init();
     task_id_t drv = 0u;

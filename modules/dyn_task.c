@@ -74,18 +74,18 @@ int task_create(task_id_t *out_id, void *stack_addr, size_t stack_bytes,
                 void *(*entry)(void *), void *arg)
 {
     if (!entry || priority >= IDLE_PRIORITY) {
-        return K_EINVAL;
+        return -EINVAL;
     }
     if (stack_addr && (stack_bytes < 512u ||
                        (((uintptr_t)stack_addr & (TASK_STACK_ALIGN - 1u)) != 0u))) {
-        return K_EINVAL;
+        return -EINVAL;
     }
 
     uint32_t key     = arch_irq_lock();
     uint8_t  dyn_idx = alloc_dyn_idx();
     if (dyn_idx == DYN_IDX_NONE) {
         arch_irq_unlock(key);
-        return K_EAGAIN;
+        return -EAGAIN;
     }
 
     uint8_t slot_id = sched_alloc_slot();
@@ -94,7 +94,7 @@ int task_create(task_id_t *out_id, void *stack_addr, size_t stack_bytes,
         free_dyn_mask |= (1u << dyn_idx);
 #endif
         arch_irq_unlock(key);
-        return K_EAGAIN;
+        return -EAGAIN;
     }
 
     task_t *tcb = &dyn_tasks[dyn_idx];
@@ -107,7 +107,7 @@ int task_create(task_id_t *out_id, void *stack_addr, size_t stack_bytes,
     sched_task_init_and_schedule(tcb, slot_id, stack_addr, stack_bytes, priority,
                                  flags, entry, arg, out_id);
     arch_irq_unlock(key);
-    return K_OK;
+    return EOK;
 }
 
 #endif /* ENABLE_DYN_TASK */

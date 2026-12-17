@@ -32,16 +32,30 @@ CPU_ARCH       := host
 CROSS_COMPILE  ?=
 LLVM_TRIPLE    ?=
 ARCH_CPU_FLAGS :=
-TARGET_HOST    := 1
 TARGET_ARMV7EM := 0
+COUNTER_HZ         ?= 1000000ULL
+MAX_TASKS          ?= 32
+DEFAULT_STACK_SIZE ?= 65536u
+IDLE_STACK_SIZE    ?= 8192u
+HAS_FPU            ?= 0
 else
 CPU_ARCH       := arm/armv7em
 CROSS_COMPILE  ?= arm-none-eabi-
 LLVM_TRIPLE    ?= armv7em-none-eabihf
 ARCH_CPU_FLAGS := -mcpu=cortex-m4 -mthumb -mfpu=fpv4-sp-d16 -mfloat-abi=hard
-TARGET_HOST    := 0
 TARGET_ARMV7EM := 1
+COUNTER_HZ         ?= 25000000ULL
+MAX_TASKS          ?= 16
+DEFAULT_STACK_SIZE ?= 2048u
+IDLE_STACK_SIZE    ?= 512u
+HAS_FPU            ?= 1
 endif
+
+COUNTER_BITS    ?= 32
+MAX_PRIORITIES  ?= 32
+HAS_MPU         ?= 0
+KERNEL_IRQ_PRIO ?= 0x80
+RR_SLICE_US     ?= 1000u
 
 SET_TOOL = $(if $(filter command line environment,$(origin $(1))),,$(eval $(1) := $(2)))
 
@@ -67,13 +81,13 @@ KERNEL_LIB        := $(OUT_DIR)/libkernel.a
 TEST_BIN          := $(OUT_DIR)/test_kernel
 BENCH_BIN         := $(OUT_DIR)/bench_kernel
 
-BUILD_DEBUG          := $(if $(filter debug,$(BUILD)),1,0)
-ENABLE_SYNC          := $(if $(filter sync,$(KERNEL_MODULES)),1,0)
-ENABLE_DYN_TASK      := $(if $(filter dyn_task,$(KERNEL_MODULES)),1,0)
-ENABLE_TASK_JOIN     := $(if $(filter join,$(KERNEL_MODULES)),1,0)
-ENABLE_TASK_ERRNO    := $(if $(filter task_errno,$(KERNEL_MODULES)),1,0)
-ENABLE_STACK_GUARD   := $(if $(filter stack_guard,$(KERNEL_MODULES)),1,0)
-ENABLE_PERIODIC_TICK := $(if $(filter periodic_tick,$(KERNEL_MODULES)),1,0)
+BUILD_DEBUG        := $(if $(filter debug,$(BUILD)),1,0)
+ENABLE_SYNC        := $(if $(filter sync,$(KERNEL_MODULES)),1,0)
+ENABLE_DYN_TASK    := $(if $(filter dyn_task,$(KERNEL_MODULES)),1,0)
+MAX_DYNAMIC_TASKS  ?= $(if $(filter 1,$(ENABLE_DYN_TASK)),4,0)
+ENABLE_TASK_JOIN   := $(if $(filter join,$(KERNEL_MODULES)),1,0)
+ENABLE_TASK_ERRNO  := $(if $(filter task_errno,$(KERNEL_MODULES)),1,0)
+ENABLE_STACK_GUARD := $(if $(filter stack_guard,$(KERNEL_MODULES)),1,0)
 
 CSTD      ?= -std=c2x
 OPT_LEVEL ?= $(if $(filter host,$(CPU_ARCH)),-O2,-Os)
@@ -93,15 +107,14 @@ endif
 ASFLAGS    := -x assembler-with-cpp $(ARCH_CPU_FLAGS) -g
 
 MOD_FLAG_DEFS := \
-	-DTARGET_HOST=$(TARGET_HOST) \
 	-DTARGET_ARMV7EM=$(TARGET_ARMV7EM) \
 	-DBUILD_DEBUG=$(BUILD_DEBUG) \
 	-DENABLE_SYNC=$(ENABLE_SYNC) \
 	-DENABLE_DYN_TASK=$(ENABLE_DYN_TASK) \
+	-DMAX_DYNAMIC_TASKS=$(MAX_DYNAMIC_TASKS) \
 	-DENABLE_TASK_JOIN=$(ENABLE_TASK_JOIN) \
 	-DENABLE_TASK_ERRNO=$(ENABLE_TASK_ERRNO) \
-	-DENABLE_STACK_GUARD=$(ENABLE_STACK_GUARD) \
-	-DENABLE_PERIODIC_TICK=$(ENABLE_PERIODIC_TICK)
+	-DENABLE_STACK_GUARD=$(ENABLE_STACK_GUARD)
 
 # Only compile selected module .c files (unselected modules are never compiled)
 SELECTED_MOD_SRCS := $(foreach m,$(KERNEL_MODULES),$(KERNEL_MOD_SRC_$(m)))
@@ -123,7 +136,13 @@ modules-list:
 
 FORCE:
 
-KCFG_SIG := $(TARGET_HOST):$(TARGET_ARMV7EM):$(BUILD_DEBUG):$(ENABLE_SYNC):$(ENABLE_DYN_TASK):$(ENABLE_TASK_JOIN):$(ENABLE_TASK_ERRNO):$(ENABLE_STACK_GUARD):$(ENABLE_PERIODIC_TICK)
+KCFG_KEYS := \
+	TARGET_ARMV7EM BUILD_DEBUG COUNTER_HZ COUNTER_BITS \
+	MAX_TASKS MAX_PRIORITIES DEFAULT_STACK_SIZE IDLE_STACK_SIZE \
+	RR_SLICE_US ENABLE_SYNC ENABLE_DYN_TASK MAX_DYNAMIC_TASKS \
+	ENABLE_TASK_JOIN ENABLE_TASK_ERRNO ENABLE_STACK_GUARD \
+	HAS_FPU HAS_MPU KERNEL_IRQ_PRIO
+KCFG_SIG := $(strip $(foreach k,$(KCFG_KEYS),$(k)=$($(k))))
 KBUILD_SIG := $(TARGET)|$(BUILD)|$(TOOLCHAIN)|$(KCFG_SIG)|$(ENABLE_LTO)|$(KERNEL_MODULES)|CC=$(CC)|CC_VERSION=$(shell $(CC) --version 2>/dev/null | sed -n '1p')|AS=$(AS)|AR=$(AR)|CFLAGS=$(CFLAGS)|HAL_CFLAGS=$(HAL_CFLAGS)|ASFLAGS=$(ASFLAGS)|LDFLAGS=$(LDFLAGS)
 KBUILD_SIG_FILE := $(OUT_DIR)/.kernel-build.sig
 
@@ -144,35 +163,17 @@ $(shell mkdir -p $(KERNEL_CONFIG_INC))
 $(file >$(KERNEL_CONFIG_INC)/.config.sig,$(KCFG_SIG))
 $(file >$(KERNEL_CONFIG_INC)/config.h,#ifndef CONFIG_H)
 $(file >>$(KERNEL_CONFIG_INC)/config.h,#define CONFIG_H)
-$(file >>$(KERNEL_CONFIG_INC)/config.h,#define TARGET_HOST $(TARGET_HOST))
-$(file >>$(KERNEL_CONFIG_INC)/config.h,#define TARGET_ARMV7EM $(TARGET_ARMV7EM))
-$(file >>$(KERNEL_CONFIG_INC)/config.h,#define BUILD_DEBUG $(BUILD_DEBUG))
-$(file >>$(KERNEL_CONFIG_INC)/config.h,#define ENABLE_SYNC $(ENABLE_SYNC))
-$(file >>$(KERNEL_CONFIG_INC)/config.h,#define ENABLE_DYN_TASK $(ENABLE_DYN_TASK))
-$(file >>$(KERNEL_CONFIG_INC)/config.h,#define ENABLE_TASK_JOIN $(ENABLE_TASK_JOIN))
-$(file >>$(KERNEL_CONFIG_INC)/config.h,#define ENABLE_TASK_ERRNO $(ENABLE_TASK_ERRNO))
-$(file >>$(KERNEL_CONFIG_INC)/config.h,#define ENABLE_STACK_GUARD $(ENABLE_STACK_GUARD))
-$(file >>$(KERNEL_CONFIG_INC)/config.h,#define ENABLE_PERIODIC_TICK $(ENABLE_PERIODIC_TICK))
+$(foreach k,$(KCFG_KEYS),$(file >>$(KERNEL_CONFIG_INC)/config.h,#define $(k) $($(k))))
 $(file >>$(KERNEL_CONFIG_INC)/config.h,#endif)
 endif
 endif
 endif
 
-$(KERNEL_CONFIG_INC)/config.h: Makefile
+$(KERNEL_CONFIG_INC)/config.h: Makefile module.mk
 	@mkdir -p $(dir $@)
-	@printf '%s\n' \
-		'#ifndef CONFIG_H' \
-		'#define CONFIG_H' \
-		'#define TARGET_HOST $(TARGET_HOST)' \
-		'#define TARGET_ARMV7EM $(TARGET_ARMV7EM)' \
-		'#define BUILD_DEBUG $(BUILD_DEBUG)' \
-		'#define ENABLE_SYNC $(ENABLE_SYNC)' \
-		'#define ENABLE_DYN_TASK $(ENABLE_DYN_TASK)' \
-		'#define ENABLE_TASK_JOIN $(ENABLE_TASK_JOIN)' \
-		'#define ENABLE_TASK_ERRNO $(ENABLE_TASK_ERRNO)' \
-		'#define ENABLE_STACK_GUARD $(ENABLE_STACK_GUARD)' \
-		'#define ENABLE_PERIODIC_TICK $(ENABLE_PERIODIC_TICK)' \
-		'#endif' > $@.tmp
+	@printf '%s\n' '#ifndef CONFIG_H' '#define CONFIG_H' > $@.tmp
+	@$(foreach k,$(KCFG_KEYS),printf '#define $(k) %s\n' '$($(k))' >> $@.tmp;)
+	@printf '%s\n' '#endif' >> $@.tmp
 	@cmp -s $@.tmp $@ || mv $@.tmp $@; rm -f $@.tmp
 	$(file >$(KERNEL_CONFIG_INC)/.config.sig,$(KCFG_SIG))
 

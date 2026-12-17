@@ -46,11 +46,11 @@ static sched_idle_hook_t idle_exit_hook;
 static uint64_t armed_deadline;
 static uint8_t  armed_valid;
 
-#if SCHED_ROUND_ROBIN && !ENABLE_PERIODIC_TICK
+#if RR_SLICE_US > 0
 /** @brief Compiled round-robin slice length in `COUNTER_HZ` ticks (`>= 1`). */
 #define RR_SLICE_TICKS \
-    (((COUNTER_HZ * (uint64_t)SCHED_RR_SLICE_US + 999999ULL) / 1000000ULL) > 0ULL \
-         ? ((COUNTER_HZ * (uint64_t)SCHED_RR_SLICE_US + 999999ULL) / 1000000ULL) \
+    (((COUNTER_HZ * (uint64_t)RR_SLICE_US + 999999ULL) / 1000000ULL) > 0ULL \
+         ? ((COUNTER_HZ * (uint64_t)RR_SLICE_US + 999999ULL) / 1000000ULL) \
          : 1ULL)
 
 static uint64_t rr_deadline;
@@ -165,14 +165,10 @@ static void deadline_remove(task_t *task)
 
 static void rearm_deadline_locked(uint8_t have_now, uint64_t now)
 {
-#if ENABLE_PERIODIC_TICK
-    (void)have_now;
-    (void)now;
-#else
     int      has_sleep = (sleep_head != TASK_NONE);
     uint64_t earliest  = has_sleep ? sched_slots[sleep_head]->deadline : 0ULL;
 
-#if SCHED_ROUND_ROBIN
+#if RR_SLICE_US > 0
     task_t *cur = sched_current_task;
     if (cur && cur != &sched_idle_task && cur->state == TASK_RUNNING &&
         sched_ready_head[cur->priority] != TASK_NONE) {
@@ -208,7 +204,6 @@ static void rearm_deadline_locked(uint8_t have_now, uint64_t now)
         armed_valid    = 1u;
         arch_deadline_set(earliest);
     }
-#endif
 }
 
 void sched_rearm_deadline_locked(uint64_t now)
@@ -235,7 +230,7 @@ void sched_deadline_sync_locked(uint64_t now)
             }
             task->wait_head = NULL;
             task->wait_tail = NULL;
-            task->wait_rc   = K_ETIMEDOUT;
+            task->wait_rc   = -ETIMEDOUT;
         }
         task->state = TASK_READY;
         sched_ready_enqueue(task);
@@ -249,7 +244,7 @@ static void switch_to_locked(task_t *prev, task_t *next)
         return;
     }
 
-#if SCHED_ROUND_ROBIN && !ENABLE_PERIODIC_TICK
+#if RR_SLICE_US > 0
     rr_active = 0u;
 #endif
 
@@ -264,7 +259,7 @@ static void switch_to_locked(task_t *prev, task_t *next)
 
 void sched_rotate_rr_locked(void)
 {
-#if SCHED_ROUND_ROBIN
+#if RR_SLICE_US > 0
     task_t *prev = sched_current_task;
     if (!prev || prev == &sched_idle_task || prev->state != TASK_RUNNING) {
         return;
@@ -313,7 +308,7 @@ static void reschedule_with_now_locked(uint8_t have_now, uint64_t now)
     uint32_t prio = arch_count_trailing_zeros32(sched_ready_mask);
     if (prev->state == TASK_RUNNING) {
         if (prio
-#if SCHED_ROUND_ROBIN
+#if RR_SLICE_US > 0
                 >
 #else
                 >=
@@ -484,7 +479,7 @@ static void task_setup(task_t *tcb, uint8_t slot_id,
     tcb->timer_prev      = TASK_NONE;
     tcb->wait_head       = NULL;
     tcb->wait_tail       = NULL;
-    tcb->wait_rc         = K_OK;
+    tcb->wait_rc         = EOK;
 #if ENABLE_STACK_GUARD || HAS_MPU
     tcb->stack_base      = stack_addr;
 #endif
@@ -538,7 +533,7 @@ void sched_init(void)
     armed_valid             = 0u;
     idle_enter_hook         = NULL;
     idle_exit_hook          = NULL;
-#if SCHED_ROUND_ROBIN && !ENABLE_PERIODIC_TICK
+#if RR_SLICE_US > 0
     rr_deadline = 0ULL;
     rr_active   = 0u;
 #endif
@@ -596,21 +591,21 @@ int task_create_static(task_t *tcb, void *stack_addr, size_t stack_bytes,
 {
     if (!tcb || !stack_addr || stack_bytes < 512u || !entry || priority >= IDLE_PRIORITY ||
         (((uintptr_t)stack_addr & (TASK_STACK_ALIGN - 1u)) != 0u)) {
-        return K_EINVAL;
+        return -EINVAL;
     }
 
     uint32_t key     = arch_irq_lock();
     uint8_t  slot_id = sched_alloc_slot();
     if (slot_id == TASK_NONE) {
         arch_irq_unlock(key);
-        return K_EAGAIN;
+        return -EAGAIN;
     }
 
     uint8_t flags = (uint8_t)(TASK_FLAG_STATIC | (detached ? TASK_FLAG_DETACHED : 0u));
     sched_task_init_and_schedule(tcb, slot_id, stack_addr, stack_bytes, priority,
                                  flags, entry, arg, out_id);
     arch_irq_unlock(key);
-    return K_OK;
+    return EOK;
 }
 
 _Noreturn void task_exit(void *exit_value)
@@ -669,11 +664,11 @@ static inline int us_to_ticks_unchecked(uint64_t us, uint64_t *out_ticks)
 {
 #if COUNTER_HZ == 1000000ULL
     *out_ticks = us;
-    return K_OK;
+    return EOK;
 #else
     if (us == 0ULL) {
         *out_ticks = 0ULL;
-        return K_OK;
+        return EOK;
     }
 
     uint64_t hz = arch_counter_hz();
@@ -681,23 +676,23 @@ static inline int us_to_ticks_unchecked(uint64_t us, uint64_t *out_ticks)
     uint64_t sec = us / 1000000ULL;
     uint64_t rem = us % 1000000ULL;
     if (sec > UINT64_MAX / hz) {
-        return K_EOVERFLOW;
+        return -EOVERFLOW;
     }
     uint64_t sec_ticks = sec * hz;
     uint64_t rem_ticks = (rem * hz + 999999ULL) / 1000000ULL;
     if (sec_ticks > UINT64_MAX - rem_ticks) {
-        return K_EOVERFLOW;
+        return -EOVERFLOW;
     }
     uint64_t total = sec_ticks + rem_ticks;
     *out_ticks     = (total == 0ULL) ? 1ULL : total;
-    return K_OK;
+    return EOK;
 #endif
 }
 
 int time_us_to_ticks(uint64_t us, uint64_t *out_ticks)
 {
     if (!out_ticks) {
-        return K_EINVAL;
+        return -EINVAL;
     }
     return us_to_ticks_unchecked(us, out_ticks);
 }
@@ -722,27 +717,27 @@ int task_sleep_ticks(uint64_t ticks)
 {
     if (ticks == 0ULL) {
         task_yield();
-        return K_OK;
+        return EOK;
     }
     uint32_t key = arch_irq_lock();
     uint64_t now = arch_counter_read();
     if (ticks > UINT64_MAX - now) {
         arch_irq_unlock(key);
-        return K_EOVERFLOW;
+        return -EOVERFLOW;
     }
     task_t *self = sched_current_task;
     self->state  = TASK_SLEEPING;
     deadline_insert(self, now + ticks);
     reschedule_with_now_locked(1u, now);
     arch_irq_unlock(key);
-    return K_OK;
+    return EOK;
 }
 
 int task_sleep_us(uint64_t us)
 {
     uint64_t ticks = 0ULL;
     int      rc    = us_to_ticks_unchecked(us, &ticks);
-    if (rc != K_OK) {
+    if (rc != EOK) {
         return rc;
     }
     return task_sleep_ticks(ticks);
@@ -756,7 +751,7 @@ task_t *sched_task(uint8_t id)
 void sched_wait_enqueue(uint8_t *head, uint8_t *tail, uint32_t irq_key)
 {
     task_t *self    = sched_current_task;
-    self->wait_rc   = K_OK;
+    self->wait_rc   = EOK;
     self->wait_head = NULL;
     self->wait_tail = NULL;
     list_append(head, tail, self);
@@ -770,11 +765,11 @@ int sched_wait_enqueue_until(uint8_t *head, uint8_t *tail, uint64_t abs_deadline
     uint64_t now = arch_counter_read();
     if (abs_deadline <= now) {
         arch_irq_unlock(irq_key);
-        return K_ETIMEDOUT;
+        return -ETIMEDOUT;
     }
 
     task_t *self    = sched_current_task;
-    self->wait_rc   = K_OK;
+    self->wait_rc   = EOK;
     self->wait_head = head;
     self->wait_tail = tail;
     self->flags |= TASK_FLAG_TIMED;
@@ -801,7 +796,7 @@ static task_t *wait_wake_one_locked(uint8_t *head, uint8_t *tail)
         deadline_remove(task);
         task->wait_head = NULL;
         task->wait_tail = NULL;
-        task->wait_rc   = K_OK;
+        task->wait_rc   = EOK;
     }
     task->state = TASK_READY;
     sched_ready_enqueue(task);
@@ -869,7 +864,7 @@ void sched_timer_isr(void)
     uint64_t now = arch_counter_read();
     sched_deadline_sync_locked(now);
 
-#if SCHED_ROUND_ROBIN && !ENABLE_PERIODIC_TICK
+#if RR_SLICE_US > 0
     if (rr_active && now >= rr_deadline) {
         rr_active = 0u;
         task_t *cur = sched_current_task;

@@ -37,7 +37,7 @@ void sched_join_on_exit(task_t *self, void *exit_value)
 int task_join(task_id_t id, void **out_value)
 {
     if (id == 0u || id >= MAX_TASKS) {
-        return K_EINVAL;
+        return -EINVAL;
     }
 
     uint32_t key    = arch_irq_lock();
@@ -45,13 +45,13 @@ int task_join(task_id_t id, void **out_value)
     if (!target || target == sched_current_task || target->state == TASK_UNUSED ||
         (target->flags & TASK_FLAG_DETACHED)) {
         arch_irq_unlock(key);
-        return K_EINVAL;
+        return -EINVAL;
     }
 
     if (target->state != TASK_DEAD) {
         if (target->joiner != TASK_NONE) {
             arch_irq_unlock(key);
-            return K_EINVAL;
+            return -EINVAL;
         }
         target->joiner            = sched_current_task->id;
         sched_current_task->state = TASK_BLOCKED;
@@ -63,25 +63,25 @@ int task_join(task_id_t id, void **out_value)
     }
     sched_free_slot_and_tcb(target);
     arch_irq_unlock(key);
-    return K_OK;
+    return EOK;
 }
 
 int task_detach(task_id_t id)
 {
     if (id == 0u || id >= MAX_TASKS) {
-        return K_EINVAL;
+        return -EINVAL;
     }
 
     uint32_t key    = arch_irq_lock();
     task_t  *target = sched_slots[id];
     if (!target || target->state == TASK_UNUSED) {
         arch_irq_unlock(key);
-        return K_EINVAL;
+        return -EINVAL;
     }
 
     if (target->joiner != TASK_NONE) {
         arch_irq_unlock(key);
-        return K_EBUSY;
+        return -EBUSY;
     }
     if (target->state == TASK_DEAD) {
         sched_free_slot_and_tcb(target);
@@ -89,7 +89,7 @@ int task_detach(task_id_t id)
         target->flags |= TASK_FLAG_DETACHED;
     }
     arch_irq_unlock(key);
-    return K_OK;
+    return EOK;
 }
 
 #endif /* ENABLE_TASK_JOIN */

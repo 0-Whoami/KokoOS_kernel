@@ -6,8 +6,6 @@
 #include "arch.h"
 #include "../../../src/sched_internal.h"
 
-/** @brief Cortex-M SysTick vector handler. */
-void SysTick_Handler(void);
 #if HAS_MPU
 /** @brief Cortex-M MemoryManagement fault handler for MPU stack-guard violation. */
 void MemManage_Handler(void);
@@ -20,35 +18,14 @@ void MemManage_Handler(void);
 #define MPU_RBAR_ADDR  0xE000ED9Cu
 #define MPU_RASR_ADDR  0xE000EDA0u
 #define FPU_FPCCR_ADDR 0xE000EF34u
-#define SYST_CSR_ADDR  0xE000E010u
-#define SYST_RVR_ADDR  0xE000E014u
-#define SYST_CVR_ADDR  0xE000E018u
-
-#ifndef CPU_HZ
-#define CPU_HZ 25000000u
-#endif
-
-#if ENABLE_PERIODIC_TICK
-static volatile uint64_t arm_periodic_ticks;
-#endif
 
 void arch_init(void)
 {
     volatile uint32_t *shpr3 = (volatile uint32_t *)SCB_SHPR3_ADDR;
-    /* Lowest priority for PendSV and SysTick. */
-    *shpr3 |= (0xFF000000u | 0x00FF0000u);
+    /* Lowest priority for PendSV. */
+    *shpr3 |= 0x00FF0000u;
 
-#if ENABLE_PERIODIC_TICK
-    arm_periodic_ticks     = 0ULL;
-    volatile uint32_t *rvr = (volatile uint32_t *)SYST_RVR_ADDR;
-    volatile uint32_t *cvr = (volatile uint32_t *)SYST_CVR_ADDR;
-    volatile uint32_t *csr = (volatile uint32_t *)SYST_CSR_ADDR;
-    *rvr = (CPU_HZ / (uint32_t)TICK_HZ) - 1u;
-    *cvr = 0u;
-    *csr = 0x07u; /* CLKSOURCE | TICKINT | ENABLE */
-#else
     board_timer_init();
-#endif
 
 #if HAS_FPU
     *(volatile uint32_t *)SCB_CPACR_ADDR |= (0xFu << 20);
@@ -97,39 +74,22 @@ _Noreturn void arch_stop_scheduler(void)
 
 uint64_t arch_counter_read(void)
 {
-#if ENABLE_PERIODIC_TICK
-    uint32_t key = arch_irq_lock();
-    uint64_t t   = arm_periodic_ticks;
-    arch_irq_unlock(key);
-    return t;
-#else
     return board_counter_read();
-#endif
 }
 
 void arch_deadline_set(uint64_t abs_tick)
 {
-#if ENABLE_PERIODIC_TICK
-    (void)abs_tick;
-#else
     board_deadline_set(abs_tick);
-#endif
 }
 
 void arch_deadline_disable(void)
 {
-#if !ENABLE_PERIODIC_TICK
     board_deadline_disable();
-#endif
 }
 
 int arch_deadline_pending(void)
 {
-#if ENABLE_PERIODIC_TICK
-    return 0;
-#else
     return board_deadline_pending();
-#endif
 }
 
 void arch_idle_wait(void)
@@ -156,20 +116,6 @@ void arch_idle_wait(void)
         :: "r"((uint32_t)KERNEL_IRQ_PRIO)
         : "memory");
 }
-
-#if ENABLE_PERIODIC_TICK
-void SysTick_Handler(void)
-{
-    uint32_t key = arch_irq_lock();
-    arm_periodic_ticks++;
-    arch_irq_unlock(key);
-    sched_tick_isr();
-}
-#else
-void SysTick_Handler(void)
-{
-}
-#endif
 
 #if HAS_MPU
 void MemManage_Handler(void)

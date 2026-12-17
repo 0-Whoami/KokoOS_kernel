@@ -64,7 +64,7 @@ typedef struct task {
     uint8_t       timer_prev;    /**< Previous task slot index in deadline queue (`TASK_NONE` if none). */
     uint8_t      *wait_head;     /**< Head pointer for timed wait cancellation on expiry (`NULL` if none). */
     uint8_t      *wait_tail;     /**< Tail pointer for timed wait cancellation on expiry (`NULL` if none). */
-    int           wait_rc;       /**< Status delivered to timed waiter (`K_OK` or `K_ETIMEDOUT`). */
+    int           wait_rc;       /**< Status delivered to timed waiter (`EOK` or `-ETIMEDOUT`). */
 #if ENABLE_TASK_JOIN
     uint8_t       joiner;        /**< Slot index of task blocked in task_join() (`TASK_NONE` if none). */
 #endif
@@ -143,9 +143,9 @@ void sched_start(void);
  * @param[in]  entry       Task entry function (must not be `NULL`).
  * @param[in]  arg         Opaque argument passed to `entry`.
  * @param[out] out_id      Optional pointer receiving assigned `task_id_t` (`NULL` allowed).
- * @retval K_OK     Task created and made ready.
- * @retval K_EINVAL Invalid pointer, priority, stack size, or stack alignment.
- * @retval K_EAGAIN No free task slot available in `task_slots[]`.
+ * @retval EOK     Task created and made ready.
+ * @retval -EINVAL Invalid pointer, priority, stack size, or stack alignment.
+ * @retval -EAGAIN No free task slot available in `task_slots[]`.
  */
 int task_create_static(task_t *tcb, void *stack_addr, size_t stack_bytes,
                        uint8_t priority, uint8_t detached,
@@ -161,10 +161,10 @@ int task_create_static(task_t *tcb, void *stack_addr, size_t stack_bytes,
  * @param[in]  detached    Non-zero for detached; `0` for joinable.
  * @param[in]  entry       Task entry function (must not be `NULL`).
  * @param[in]  arg         Opaque argument passed to `entry`.
- * @retval K_OK     Task created.
- * @retval K_EINVAL Invalid argument.
- * @retval K_EAGAIN Dynamic pool or task slot table full.
- * @retval K_ENOSYS Dynamic task module disabled (`ENABLE_DYN_TASK == 0`).
+ * @retval EOK     Task created.
+ * @retval -EINVAL Invalid argument.
+ * @retval -EAGAIN Dynamic pool or task slot table full.
+ * @retval -ENOSYS Dynamic task module disabled (`ENABLE_DYN_TASK == 0`).
  */
 int task_create(task_id_t *out_id, void *stack_addr, size_t stack_bytes,
                 uint8_t priority, uint8_t detached,
@@ -182,9 +182,9 @@ _Noreturn void task_exit(void *exit_value);
  *
  * @param[in]  id        Target task ID (`1..MAX_TASKS-1`).
  * @param[out] out_value Optional pointer receiving `exit_value`.
- * @retval K_OK     Target joined and reclaimed.
- * @retval K_EINVAL Invalid/self/detached ID or another task already joining.
- * @retval K_ENOSYS Join module disabled (`ENABLE_TASK_JOIN == 0`).
+ * @retval EOK     Target joined and reclaimed.
+ * @retval -EINVAL Invalid/self/detached ID or another task already joining.
+ * @retval -ENOSYS Join module disabled (`ENABLE_TASK_JOIN == 0`).
  */
 int task_join(task_id_t id, void **out_value);
 
@@ -192,10 +192,10 @@ int task_join(task_id_t id, void **out_value);
  * @brief Marks task @p id detached so its slot reclaims automatically on exit (`ENABLE_TASK_JOIN != 0`).
  *
  * @param[in] id Target task ID (`1..MAX_TASKS-1`).
- * @retval K_OK     Task detached (or reclaimed immediately if already `TASK_DEAD`).
- * @retval K_EINVAL Invalid or unused task ID.
- * @retval K_EBUSY  Another task is currently blocked in task_join().
- * @retval K_ENOSYS Join module disabled (`ENABLE_TASK_JOIN == 0`).
+ * @retval EOK     Task detached (or reclaimed immediately if already `TASK_DEAD`).
+ * @retval -EINVAL Invalid or unused task ID.
+ * @retval -EBUSY  Another task is currently blocked in task_join().
+ * @retval -ENOSYS Join module disabled (`ENABLE_TASK_JOIN == 0`).
  */
 int task_detach(task_id_t id);
 
@@ -232,9 +232,9 @@ uint64_t time_now_us(void);
  *
  * @param[in]  us        Duration in microseconds.
  * @param[out] out_ticks Resulting duration in `COUNTER_HZ` ticks.
- * @retval K_OK        Conversion succeeded.
- * @retval K_EINVAL    `out_ticks` is `NULL`.
- * @retval K_EOVERFLOW Result exceeds `UINT64_MAX`.
+ * @retval EOK        Conversion succeeded.
+ * @retval -EINVAL    `out_ticks` is `NULL`.
+ * @retval -EOVERFLOW Result exceeds `UINT64_MAX`.
  */
 int time_us_to_ticks(uint64_t us, uint64_t *out_ticks);
 
@@ -249,8 +249,8 @@ void task_sleep_until(uint64_t abs_tick);
  * @brief Suspends the calling task for @p ticks counter ticks (`0` yields).
  *
  * @param[in] ticks Relative sleep duration in `COUNTER_HZ` ticks.
- * @retval K_OK        Slept until deadline (or yielded when `ticks == 0`).
- * @retval K_EOVERFLOW `now + ticks` overflows `UINT64_MAX`.
+ * @retval EOK        Slept until deadline (or yielded when `ticks == 0`).
+ * @retval -EOVERFLOW `now + ticks` overflows `UINT64_MAX`.
  */
 int task_sleep_ticks(uint64_t ticks);
 
@@ -258,8 +258,8 @@ int task_sleep_ticks(uint64_t ticks);
  * @brief Suspends the calling task for @p us microseconds (`0` yields).
  *
  * @param[in] us Relative sleep duration in microseconds.
- * @retval K_OK        Slept until deadline (or yielded when `us == 0`).
- * @retval K_EOVERFLOW Duration overflows `uint64_t` ticks or deadline.
+ * @retval EOK        Slept until deadline (or yielded when `us == 0`).
+ * @retval -EOVERFLOW Duration overflows `uint64_t` ticks or deadline.
  */
 int task_sleep_us(uint64_t us);
 
@@ -298,8 +298,8 @@ void sched_wait_enqueue(uint8_t *head, uint8_t *tail, uint32_t irq_key);
  * @param[in,out] tail         Wait queue tail slot index.
  * @param[in]     abs_deadline Absolute deadline in `COUNTER_HZ` ticks.
  * @param[in]     irq_key      IRQ lock key held by caller.
- * @retval K_OK        Woken by signal/wake before deadline.
- * @retval K_ETIMEDOUT Deadline expired before wakeup.
+ * @retval EOK        Woken by signal/wake before deadline.
+ * @retval -ETIMEDOUT Deadline expired before wakeup.
  * @pre Caller holds arch_irq_lock().
  */
 int sched_wait_enqueue_until(uint8_t *head, uint8_t *tail, uint64_t abs_deadline, uint32_t irq_key);
@@ -350,13 +350,6 @@ void sched_set_priority(task_t *task, uint8_t priority);
  * next earliest deadline, and requests a reschedule if required.
  */
 void sched_timer_isr(void);
-
-#if ENABLE_PERIODIC_TICK
-/**
- * @brief Optional periodic tick ISR entry point (`ENABLE_PERIODIC_TICK == 1` only).
- */
-void sched_tick_isr(void);
-#endif
 
 #if ENABLE_TASK_ERRNO
 /**

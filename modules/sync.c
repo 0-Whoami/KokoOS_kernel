@@ -85,7 +85,7 @@ static int mutex_release_locked(mutex_t *m, task_t *self, int allow_resched)
 {
     uint8_t self_id = self ? self->id : TASK_NONE;
     if (!mutex_field(m, MUTEX_LOCKED_OFFSET) || mutex_field(m, MUTEX_OWNER_OFFSET) != self_id) {
-        return K_EPERM;
+        return -EPERM;
     }
 
 #if MUTEX_PRIORITY_INHERIT
@@ -103,7 +103,7 @@ static int mutex_release_locked(mutex_t *m, task_t *self, int allow_resched)
                                         (uint8_t *)(void *)(m->storage + MUTEX_TAIL_OFFSET));
         }
     }
-    return K_OK;
+    return EOK;
 }
 
 /** @brief Initializes every mutex field while the scheduler interrupt lock is held. */
@@ -123,24 +123,24 @@ static void mutex_initialize_locked(mutex_t *m)
 int mutex_init(mutex_t *m)
 {
     if (!m) {
-        return K_EINVAL;
+        return -EINVAL;
     }
     uint32_t key = arch_irq_lock();
     mutex_initialize_locked(m);
     arch_irq_unlock(key);
-    return K_OK;
+    return EOK;
 }
 
 int mutex_destroy(mutex_t *m)
 {
     if (!m) {
-        return K_EINVAL;
+        return -EINVAL;
     }
     uint32_t key = arch_irq_lock();
     if (!mutex_is_initialized(m)) {
         mutex_initialize_locked(m);
     }
-    int rc = mutex_field(m, MUTEX_LOCKED_OFFSET) ? K_EBUSY : K_OK;
+    int rc = mutex_field(m, MUTEX_LOCKED_OFFSET) ? -EBUSY : EOK;
     arch_irq_unlock(key);
     return rc;
 }
@@ -148,7 +148,7 @@ int mutex_destroy(mutex_t *m)
 int mutex_lock(mutex_t *m)
 {
     if (!m) {
-        return K_EINVAL;
+        return -EINVAL;
     }
 
     uint32_t key  = arch_irq_lock();
@@ -170,13 +170,13 @@ int mutex_lock(mutex_t *m)
 
     mutex_acquire_locked(m, self);
     arch_irq_unlock(key);
-    return K_OK;
+    return EOK;
 }
 
 int mutex_trylock(mutex_t *m)
 {
     if (!m) {
-        return K_EINVAL;
+        return -EINVAL;
     }
     uint32_t key = arch_irq_lock();
     if (!mutex_is_initialized(m)) {
@@ -184,17 +184,17 @@ int mutex_trylock(mutex_t *m)
     }
     if (mutex_field(m, MUTEX_LOCKED_OFFSET)) {
         arch_irq_unlock(key);
-        return K_EBUSY;
+        return -EBUSY;
     }
     mutex_acquire_locked(m, sched_current());
     arch_irq_unlock(key);
-    return K_OK;
+    return EOK;
 }
 
 int mutex_unlock(mutex_t *m)
 {
     if (!m) {
-        return K_EINVAL;
+        return -EINVAL;
     }
     uint32_t key = arch_irq_lock();
     if (!mutex_is_initialized(m)) {
@@ -209,24 +209,24 @@ int mutex_unlock(mutex_t *m)
 int cond_init(cond_t *c)
 {
     if (!c) {
-        return K_EINVAL;
+        return -EINVAL;
     }
     cond_field_set(c, COND_HEAD_OFFSET, TASK_NONE);
     cond_field_set(c, COND_TAIL_OFFSET, TASK_NONE);
     cond_field_set(c, COND_READY_OFFSET, 1u);
-    return K_OK;
+    return EOK;
 }
 
 int cond_destroy(cond_t *c)
 {
     if (!c) {
-        return K_EINVAL;
+        return -EINVAL;
     }
     uint32_t key = arch_irq_lock();
     if (cond_field(c, COND_READY_OFFSET) != 1u) {
         cond_init(c);
     }
-    int rc = cond_field(c, COND_HEAD_OFFSET) != TASK_NONE ? K_EBUSY : K_OK;
+    int rc = cond_field(c, COND_HEAD_OFFSET) != TASK_NONE ? -EBUSY : EOK;
     arch_irq_unlock(key);
     return rc;
 }
@@ -234,7 +234,7 @@ int cond_destroy(cond_t *c)
 int cond_wait(cond_t *c, mutex_t *m)
 {
     if (!c || !m) {
-        return K_EINVAL;
+        return -EINVAL;
     }
     uint32_t key = arch_irq_lock();
     if (cond_field(c, COND_READY_OFFSET) != 1u) {
@@ -246,7 +246,7 @@ int cond_wait(cond_t *c, mutex_t *m)
         mutex_initialize_locked(m);
     }
     int      rc  = mutex_release_locked(m, sched_current(), 0);
-    if (rc != K_OK) {
+    if (rc != EOK) {
         arch_irq_unlock(key);
         return rc;
     }
@@ -258,11 +258,11 @@ int cond_wait(cond_t *c, mutex_t *m)
 int cond_wait_timeout_us(cond_t *c, mutex_t *m, uint64_t timeout_us)
 {
     if (!c || !m) {
-        return K_EINVAL;
+        return -EINVAL;
     }
     uint64_t ticks = 0ULL;
     int      trc   = time_us_to_ticks(timeout_us, &ticks);
-    if (trc != K_OK) {
+    if (trc != EOK) {
         return trc;
     }
 
@@ -278,10 +278,10 @@ int cond_wait_timeout_us(cond_t *c, mutex_t *m, uint64_t timeout_us)
     uint64_t now = arch_counter_read();
     if (ticks > UINT64_MAX - now) {
         arch_irq_unlock(key);
-        return K_EOVERFLOW;
+        return -EOVERFLOW;
     }
     int rc = mutex_release_locked(m, sched_current(), 0);
-    if (rc != K_OK) {
+    if (rc != EOK) {
         arch_irq_unlock(key);
         return rc;
     }
@@ -296,7 +296,7 @@ int cond_wait_timeout_us(cond_t *c, mutex_t *m, uint64_t timeout_us)
 int cond_signal(cond_t *c)
 {
     if (!c) {
-        return K_EINVAL;
+        return -EINVAL;
     }
     uint32_t key = arch_irq_lock();
     if (cond_field(c, COND_READY_OFFSET) != 1u) {
@@ -307,13 +307,13 @@ int cond_signal(cond_t *c)
     sched_wait_wake_one((uint8_t *)(void *)(c->storage + COND_HEAD_OFFSET),
                         (uint8_t *)(void *)(c->storage + COND_TAIL_OFFSET));
     arch_irq_unlock(key);
-    return K_OK;
+    return EOK;
 }
 
 int cond_broadcast(cond_t *c)
 {
     if (!c) {
-        return K_EINVAL;
+        return -EINVAL;
     }
     uint32_t key = arch_irq_lock();
     if (cond_field(c, COND_READY_OFFSET) != 1u) {
@@ -324,7 +324,7 @@ int cond_broadcast(cond_t *c)
     sched_wait_wake_all((uint8_t *)(void *)(c->storage + COND_HEAD_OFFSET),
                         (uint8_t *)(void *)(c->storage + COND_TAIL_OFFSET));
     arch_irq_unlock(key);
-    return K_OK;
+    return EOK;
 }
 #endif /* ENABLE_CONDVAR */
 
