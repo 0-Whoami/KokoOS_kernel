@@ -6,6 +6,7 @@
 #include "sched_internal.h"
 #include <kernel/critical.h>
 #include <kernel/internal/arch.h>
+#include <kernel/waitq.h>
 
 _Static_assert(offsetof(task_t, stack_ptr) == 0,
                "stack_ptr must be the first member of task_t");
@@ -865,6 +866,38 @@ int sched_wait_wake_all(uint8_t *head, uint8_t *tail)
     } else if (woken > 0) {
         rearm_deadline_locked(0u, (tick_t)0);
     }
+    return woken;
+}
+
+void waitq_wait(waitq_t *wq)
+{
+    uint32_t key = arch_irq_lock();
+    sched_wait_enqueue(&wq->head, &wq->tail, key);
+}
+
+void waitq_wait_locked(waitq_t *wq, uint32_t irq_key)
+{
+    sched_wait_enqueue(&wq->head, &wq->tail, irq_key);
+}
+
+int waitq_wait_until_locked(waitq_t *wq, tick_t abs_deadline, uint32_t irq_key)
+{
+    return sched_wait_enqueue_until(&wq->head, &wq->tail, abs_deadline, irq_key);
+}
+
+int waitq_wake_one(waitq_t *wq)
+{
+    uint32_t key   = arch_irq_lock();
+    int      woken = sched_wait_wake_one(&wq->head, &wq->tail);
+    arch_irq_unlock(key);
+    return woken;
+}
+
+int waitq_wake_all(waitq_t *wq)
+{
+    uint32_t key   = arch_irq_lock();
+    int      woken = sched_wait_wake_all(&wq->head, &wq->tail);
+    arch_irq_unlock(key);
     return woken;
 }
 

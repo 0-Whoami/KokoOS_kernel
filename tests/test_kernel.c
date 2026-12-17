@@ -4,6 +4,7 @@
  */
 
 #include "hooks.h"
+#include <kernel/event.h>
 #include <kernel/internal/arch.h>
 #include <kernel/internal/sched.h>
 #include <kernel/sync.h>
@@ -642,9 +643,56 @@ static void test_audit_invariants(void)
     arch_host_fake_clock_enable(0);
 }
 
+static event_t test_ev = EVENT_INIT;
+static volatile int ev_producer_steps = 0;
+
+/** @brief Low-priority producer verifying high-priority consumer on event_t does not livelock. */
+static void *event_low_producer(void *arg)
+{
+    (void)arg;
+    ev_producer_steps = 1;
+    event_set(&test_ev, 0x01u);
+    ev_producer_steps = 2;
+    event_set(&test_ev, 0x02u);
+    ev_producer_steps = 3;
+    event_set(&test_ev, 0x04u);
+    return NULL;
+}
+
+/** @brief High-priority consumer verifying blocking wait on event_t lets lower-prio producer run. */
+static void *event_high_consumer(void *arg)
+{
+    (void)arg;
+    ASSERT_TRUE(event_wait_any(&test_ev, 0x01u) == 0x01u);
+    ASSERT_TRUE(event_wait_all(&test_ev, 0x06u) == 0x06u);
+    ASSERT_TRUE(event_get(&test_ev) == 0u);
+    return NULL;
+}
+
+static void test_event_blocking(void)
+{
+    event_init(&test_ev);
+    event_set(&test_ev, 0x80u);
+    ASSERT_TRUE(event_get(&test_ev) == 0x80u);
+    event_clear(&test_ev, 0x80u);
+    ASSERT_TRUE(event_get(&test_ev) == 0u);
+
+    ev_producer_steps = 0;
+    sched_init();
+    task_id_t cons_id = 0u, prod_id = 0u;
+    ASSERT_TRUE(task_create_static(&dl_t1_tcb, dl_t1_stack, sizeof(dl_t1_stack),
+                                   2u, 1u, event_high_consumer, NULL, &cons_id) == EOK);
+    ASSERT_TRUE(task_create_static(&dl_t2_tcb, dl_t2_stack, sizeof(dl_t2_stack),
+                                   14u, 1u, event_low_producer, NULL, &prod_id) == EOK);
+    sched_start();
+    ASSERT_TRUE(ev_producer_steps == 3);
+    ASSERT_TRUE(event_get(&test_ev) == 0u);
+}
+
 int main(void)
 {
     test_audit_invariants();
+    test_event_blocking();
     test_tickless_fake_clock_suite();
 
     /* Round-robin rotation under fake clock */

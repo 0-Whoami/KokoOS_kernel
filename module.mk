@@ -2,7 +2,7 @@
 
 KERNEL_VALID_MODULES := sync dyn_task join task_errno stack_guard
 
-KERNEL_CORE_SRCS := src/sched.c
+KERNEL_CORE_SRCS := src/sched.c src/event.c
 
 KERNEL_MOD_SRC_sync        := src/sync.c
 KERNEL_MOD_SRC_dyn_task    := src/dyn_task.c
