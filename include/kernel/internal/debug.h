@@ -6,7 +6,7 @@
 #ifndef KERNEL_DEBUG_H
 #define KERNEL_DEBUG_H
 
-#include "kernel_config.h"
+#include <kernel/config.h>
 
 #if BUILD_DEBUG
 /**

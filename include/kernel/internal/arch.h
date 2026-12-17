@@ -6,7 +6,7 @@
 #ifndef ARCH_H
 #define ARCH_H
 
-#include "kernel_config.h"
+#include <kernel/config.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -40,7 +40,7 @@ uint32_t *arch_stack_init(void *stack_base, size_t stack_bytes,
 void arch_start_first_task(uint32_t *first_sp);
 
 #if TARGET_ARMV7EM
-#include "../arch/arm/armv7em/arch_inline.h"
+#include "../../../arch/arm/armv7em/include/arch_inline.h"
 #else
 /**
  * @brief Switches execution from `*from_sp` to `to_sp` (or pends PendSV on ARM).

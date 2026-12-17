@@ -8,9 +8,9 @@
 #define _GNU_SOURCE
 #endif
 
-#include "arch.h"
-#include "kernel_debug.h"
-#include "host_test_hooks.h"
+#include <kernel/internal/arch.h>
+#include <kernel/internal/debug.h>
+#include "../../../tests/hooks.h"
 
 #include <stdint.h>
 #include <sys/syscall.h>

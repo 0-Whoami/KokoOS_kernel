@@ -3,9 +3,9 @@
  * @brief Standalone kernel and acceleration microbenchmark suite using native kernel APIs.
  */
 
-#include "arch.h"
-#include "sched.h"
-#include "kernel_sync.h"
+#include <kernel/internal/arch.h>
+#include <kernel/internal/sched.h>
+#include <kernel/sync.h>
 
 #include <stdint.h>
 #include <stdio.h>

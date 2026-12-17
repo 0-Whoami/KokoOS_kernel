@@ -4,7 +4,8 @@
  */
 
 #include "sched_internal.h"
-#include "arch.h"
+#include <kernel/critical.h>
+#include <kernel/internal/arch.h>
 
 _Static_assert(offsetof(task_t, stack_ptr) == 0,
                "stack_ptr must be the first member of task_t");
@@ -628,6 +629,16 @@ _Noreturn void task_exit(void *exit_value)
         arch_idle_wait();
         arch_irq_unlock(key);
     }
+}
+
+uint32_t critical_enter(void)
+{
+    return arch_irq_lock();
+}
+
+void critical_exit(uint32_t key)
+{
+    arch_irq_unlock(key);
 }
 
 task_id_t task_self(void)

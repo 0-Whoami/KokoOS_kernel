@@ -3,8 +3,8 @@
  * @brief Optional dynamic task TCB and default-stack pool (`ENABLE_DYN_TASK`).
  */
 
-#include "../src/sched_internal.h"
-#include "arch.h"
+#include "sched_internal.h"
+#include <kernel/internal/arch.h>
 
 #if ENABLE_DYN_TASK
 

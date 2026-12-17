@@ -177,7 +177,7 @@ $(KERNEL_CONFIG_INC)/config.h: Makefile module.mk
 	@cmp -s $@.tmp $@ || mv $@.tmp $@; rm -f $@.tmp
 	$(file >$(KERNEL_CONFIG_INC)/.config.sig,$(KCFG_SIG))
 
-$(OBJ_DIR)/arch/$(CPU_ARCH)/%.o: arch/$(CPU_ARCH)/%.c $(KERNEL_CONFIG_INC)/config.h $(KBUILD_SIG_FILE)
+$(OBJ_DIR)/arch/$(CPU_ARCH)/src/%.o: arch/$(CPU_ARCH)/src/%.c $(KERNEL_CONFIG_INC)/config.h $(KBUILD_SIG_FILE)
 	@mkdir -p $(dir $@)
 	@$(CC) $(HAL_CFLAGS) $(INC_FLAGS) -MMD -MP -c $< -o $@
 

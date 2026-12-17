@@ -1,17 +1,21 @@
 /**
- * @file kernel/include/kernel_sync.h
+ * @file kernel/include/kernel/sync.h
  * @brief Native kernel mutexes (with nested priority inheritance) and condition variables.
  */
 
 #ifndef KERNEL_SYNC_H
 #define KERNEL_SYNC_H
 
-#include "kernel_config.h"
-#include "kernel_status.h"
-#include "sync_storage.h"
-#include "sched.h"
-#include <stdint.h>
+#include <kernel/config.h>
+#include <kernel/status.h>
+#include <kernel/sync_storage.h>
+#include <kernel/task.h>
 #include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 #if ENABLE_SYNC
 
@@ -36,8 +40,8 @@ typedef struct cond cond_t;
 /** @brief Copies object representations without creating incompatible lvalues. */
 static inline void sync_storage_copy(void *dst, const void *src, size_t size)
 {
-    unsigned char *out = dst;
-    const unsigned char *in = src;
+    unsigned char *out = (unsigned char *)dst;
+    const unsigned char *in = (const unsigned char *)src;
     for (size_t i = 0; i < size; ++i) {
         out[i] = in[i];
     }
@@ -103,13 +107,8 @@ static inline void mutex_next_held_set(mutex_t *m, mutex_t *next)
 }
 #endif
 
-#if MUTEX_PRIORITY_INHERIT
 /** @brief Static zero initializer; the first operation performs typed initialization. */
 #define MUTEX_INITIALIZER { { 0u } }
-#else
-/** @brief Static zero initializer; the first operation performs typed initialization. */
-#define MUTEX_INITIALIZER { { 0u } }
-#endif
 
 /** @brief Defines and initializes a static `mutex_t` variable named @p name. */
 #define MUTEX_DEFINE(name) mutex_t name = MUTEX_INITIALIZER
@@ -163,9 +162,6 @@ int mutex_trylock(mutex_t *m);
 int mutex_unlock(mutex_t *m);
 
 #if ENABLE_CONDVAR
-/**
- * @brief Native kernel condition variable wait queue.
- */
 /** @brief Static zero initializer; the first operation initializes queue state. */
 #define COND_INITIALIZER { { 0u } }
 
@@ -236,5 +232,9 @@ int cond_broadcast(cond_t *c);
 #endif /* ENABLE_CONDVAR */
 
 #endif /* ENABLE_SYNC */
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* KERNEL_SYNC_H */

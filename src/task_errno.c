@@ -3,7 +3,7 @@
  * @brief Optional per-task error slot storage (`ENABLE_TASK_ERRNO`).
  */
 
-#include "../src/sched_internal.h"
+#include "sched_internal.h"
 
 #if ENABLE_TASK_ERRNO
 

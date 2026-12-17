@@ -4,16 +4,16 @@ KERNEL_VALID_MODULES := sync dyn_task join task_errno stack_guard
 
 KERNEL_CORE_SRCS := src/sched.c
 
-KERNEL_MOD_SRC_sync        := modules/sync.c
-KERNEL_MOD_SRC_dyn_task    := modules/dyn_task.c
-KERNEL_MOD_SRC_join        := modules/task_join.c
-KERNEL_MOD_SRC_task_errno  := modules/task_errno.c
-KERNEL_MOD_SRC_stack_guard := modules/stack_guard.c
+KERNEL_MOD_SRC_sync        := src/sync.c
+KERNEL_MOD_SRC_dyn_task    := src/dyn_task.c
+KERNEL_MOD_SRC_join        := src/task_join.c
+KERNEL_MOD_SRC_task_errno  := src/task_errno.c
+KERNEL_MOD_SRC_stack_guard := src/stack_guard.c
 
-KERNEL_ARCH_C_SRCS_host        := arch/host/arch.c
+KERNEL_ARCH_C_SRCS_host        := arch/host/src/arch.c
 KERNEL_ARCH_S_SRCS_host        :=
-KERNEL_ARCH_C_SRCS_arm/armv7em := arch/arm/armv7em/arch.c
-KERNEL_ARCH_S_SRCS_arm/armv7em := arch/arm/armv7em/context.S
+KERNEL_ARCH_C_SRCS_arm/armv7em := arch/arm/armv7em/src/arch.c
+KERNEL_ARCH_S_SRCS_arm/armv7em := arch/arm/armv7em/src/context.S
 
 KERNEL_KEYS := \
 	TARGET_ARMV7EM BUILD_DEBUG \

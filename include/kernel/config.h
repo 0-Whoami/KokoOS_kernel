@@ -6,7 +6,7 @@
 #ifndef KERNEL_CONFIG_H
 #define KERNEL_CONFIG_H
 
-#include "config.h"
+#include <config.h>
 
 /* --- Derived compile-time configuration flags (never set independently) --- */
 
@@ -46,6 +46,6 @@
 #define TASK_STACK_ALIGN 8u
 #endif
 
-#include "config_check.h"
+#include <kernel/config_check.h>
 
 #endif /* KERNEL_CONFIG_H */

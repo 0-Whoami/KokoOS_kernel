@@ -6,7 +6,7 @@
 #ifndef ARCH_ARMV7EM_INLINE_H
 #define ARCH_ARMV7EM_INLINE_H
 
-#include "kernel_config.h"
+#include <kernel/config.h>
 #include <stdint.h>
 
 /** @brief System Control Block Interrupt Control and State Register. */

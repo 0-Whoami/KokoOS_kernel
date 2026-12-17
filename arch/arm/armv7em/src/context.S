@@ -3,7 +3,7 @@
  * @brief ARMv7E-M context switch (PendSV_Handler) and initial task launch (arch_start_first_task).
  */
 
-#include "kernel_config.h"
+#include <kernel/config.h>
 
     .syntax unified
     .thumb

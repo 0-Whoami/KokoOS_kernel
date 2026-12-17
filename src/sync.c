@@ -3,9 +3,9 @@
  * @brief Native kernel mutexes (with multi-mutex priority inheritance) and condition variables.
  */
 
-#include "../src/sched_internal.h"
-#include "arch.h"
-#include "kernel_sync.h"
+#include "sched_internal.h"
+#include <kernel/internal/arch.h>
+#include <kernel/sync.h>
 
 #if ENABLE_SYNC
 

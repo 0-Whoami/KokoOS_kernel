@@ -6,8 +6,8 @@
 #ifndef SCHED_INTERNAL_H
 #define SCHED_INTERNAL_H
 
-#include "kernel_debug.h"
-#include "sched.h"
+#include <kernel/internal/debug.h>
+#include <kernel/internal/sched.h>
 
 /** @brief Task flag bit indicating resources and slot are reclaimed immediately on exit. */
 #define TASK_FLAG_DETACHED 0x01u

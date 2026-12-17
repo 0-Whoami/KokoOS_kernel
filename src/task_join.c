@@ -3,8 +3,8 @@
  * @brief Optional task join and detach lifecycle management (`ENABLE_TASK_JOIN`).
  */
 
-#include "../src/sched_internal.h"
-#include "arch.h"
+#include "sched_internal.h"
+#include <kernel/internal/arch.h>
 
 #if ENABLE_TASK_JOIN
 

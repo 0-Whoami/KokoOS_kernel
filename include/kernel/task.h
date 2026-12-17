@@ -1,17 +1,21 @@
 /**
- * @file kernel/include/sched.h
- * @brief Priority-preemptive tickless deadline scheduler, task lifecycle, and wait queues.
+ * @file kernel/include/kernel/task.h
+ * @brief Public kernel task types, static storage macros, and lifecycle APIs.
  */
 
-#ifndef SCHED_H
-#define SCHED_H
+#ifndef KERNEL_TASK_H
+#define KERNEL_TASK_H
 
-#include "kernel_config.h"
-#include "kernel_status.h"
+#include <kernel/config.h>
+#include <kernel/status.h>
 #include <stddef.h>
 #include <stdint.h>
 
-/** @brief Sentinel task slot index indicating no task or empty queue link (`0` = idle / none; user tasks use `1..MAX_TASKS-1`). */
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/** @brief Sentinel task slot index indicating no task or empty queue link (`0` = idle / none). */
 #define TASK_NONE 0u
 
 /** @brief Opaque native task identifier (`0` = idle, `1..MAX_TASKS-1` = user tasks). */
@@ -51,7 +55,7 @@ typedef struct task {
 #if ENABLE_SYNC && MUTEX_PRIORITY_INHERIT
     struct mutex *held_mutexes;  /**< Intrusive list of mutexes currently owned by this task. */
 #endif
-    uint8_t       id;            /**< Task slot index in `task_slots[]` (`0` = idle). */
+    uint8_t       id;            /**< Task slot index in `sched_slots[]` (`0` = idle). */
     uint8_t       priority;      /**< Current effective priority (`0` = highest, `MAX_PRIORITIES-1` = idle). */
 #if MUTEX_PRIORITY_INHERIT
     uint8_t       base_priority; /**< Base priority before any mutex priority inheritance boost. */
@@ -70,6 +74,12 @@ typedef struct task {
 #endif
 } task_t;
 
+#ifdef __cplusplus
+#define TASK_STATIC_ASSERT_(c, m) static_assert((c), m)
+#else
+#define TASK_STATIC_ASSERT_(c, m) _Static_assert((c), m)
+#endif
+
 /**
  * @brief Declares a stack buffer `name` of `bytes` bytes aligned to `TASK_STACK_ALIGN`.
  *
@@ -86,51 +96,11 @@ typedef struct task {
  * @param stack_bytes Stack buffer size in bytes (`>= 512u`, `TASK_STACK_ALIGN`-aligned).
  */
 #define TASK_DEFINE(name, stack_bytes)                                                  \
-    _Static_assert((stack_bytes) >= 512u, "Task stack must be >= 512 bytes");           \
-    _Static_assert(((stack_bytes) % TASK_STACK_ALIGN) == 0u,                            \
-                   "Task stack size must be a multiple of TASK_STACK_ALIGN");           \
+    TASK_STATIC_ASSERT_((stack_bytes) >= 512u, "Task stack must be >= 512 bytes");      \
+    TASK_STATIC_ASSERT_(((stack_bytes) % TASK_STACK_ALIGN) == 0u,                       \
+                        "Task stack size must be a multiple of TASK_STACK_ALIGN");      \
     static task_t name##_tcb;                                                           \
     static TASK_STACK_DEFINE(name##_stack, (stack_bytes))
-
-/** @brief Currently executing task TCB (`NULL` before sched_start()). */
-extern task_t *sched_current_task;
-/** @brief Task TCB queued for deferred ARM PendSV context switch (`NULL` if none). */
-extern task_t *sched_pending_next_task;
-
-/** @brief Idle hook callback type invoked outside kernel IRQ lock around idle sleep. */
-typedef void (*sched_idle_hook_t)(void);
-
-/** @brief Stack-overflow fault callback type invoked with interrupts masked. */
-typedef void (*sched_overflow_hook_t)(task_t *task);
-
-/**
- * @brief Registers explicit OS/board idle enter/exit hooks (replaces weak kernel hooks).
- *
- * @param[in] on_enter Callback invoked before entering idle wait (may be `NULL`).
- * @param[in] on_exit  Callback invoked after waking from idle wait (may be `NULL`).
- */
-void sched_set_idle_hooks(sched_idle_hook_t on_enter, sched_idle_hook_t on_exit);
-
-/**
- * @brief Registers a custom stack-overflow fault handler (`ENABLE_STACK_GUARD != 0`).
- *
- * @param[in] handler Callback invoked on guard check failure, or `NULL` for default halt/trap.
- */
-void sched_set_overflow_handler(sched_overflow_hook_t handler);
-
-/**
- * @brief Initializes scheduler queues, task slot table, and the idle task.
- *
- * @pre Must be called once at boot before any other kernel API.
- */
-void sched_init(void);
-
-/**
- * @brief Starts task scheduling by transferring control to the highest-priority ready task.
- *
- * @pre sched_init() has completed.
- */
-void sched_start(void);
 
 /**
  * @brief Creates a statically allocated task and makes it runnable.
@@ -145,7 +115,7 @@ void sched_start(void);
  * @param[out] out_id      Optional pointer receiving assigned `task_id_t` (`NULL` allowed).
  * @retval EOK     Task created and made ready.
  * @retval -EINVAL Invalid pointer, priority, stack size, or stack alignment.
- * @retval -EAGAIN No free task slot available in `task_slots[]`.
+ * @retval -EAGAIN No free task slot available.
  */
 int task_create_static(task_t *tcb, void *stack_addr, size_t stack_bytes,
                        uint8_t priority, uint8_t detached,
@@ -175,7 +145,11 @@ int task_create(task_id_t *out_id, void *stack_addr, size_t stack_bytes,
  *
  * @param[in] exit_value Return value stored for task_join() when joinable.
  */
+#ifdef __cplusplus
+[[noreturn]] void task_exit(void *exit_value);
+#else
 _Noreturn void task_exit(void *exit_value);
+#endif
 
 /**
  * @brief Blocks until task @p id exits and reclaims its slot (`ENABLE_TASK_JOIN != 0`).
@@ -211,146 +185,6 @@ task_id_t task_self(void);
  */
 void task_yield(void);
 
-/**
- * @brief Returns the current monotonic counter timestamp in `COUNTER_HZ` ticks.
- *
- * @return Monotonic tick count since sched_init().
- */
-uint64_t time_now_ticks(void);
-
-/**
- * @brief Returns the current monotonic elapsed time in microseconds.
- *
- * @return Monotonic microseconds since sched_init().
- */
-uint64_t time_now_us(void);
-
-/**
- * @brief Converts microseconds @p us to counter ticks with checked overflow.
- *
- * Rounds sub-tick non-zero durations up to `1` tick so non-zero sleeps never vanish.
- *
- * @param[in]  us        Duration in microseconds.
- * @param[out] out_ticks Resulting duration in `COUNTER_HZ` ticks.
- * @retval EOK        Conversion succeeded.
- * @retval -EINVAL    `out_ticks` is `NULL`.
- * @retval -EOVERFLOW Result exceeds `UINT64_MAX`.
- */
-int time_us_to_ticks(uint64_t us, uint64_t *out_ticks);
-
-/**
- * @brief Suspends the calling task until absolute counter timestamp @p abs_tick.
- *
- * @param[in] abs_tick Absolute monotonic deadline in `COUNTER_HZ` ticks.
- */
-void task_sleep_until(uint64_t abs_tick);
-
-/**
- * @brief Suspends the calling task for @p ticks counter ticks (`0` yields).
- *
- * @param[in] ticks Relative sleep duration in `COUNTER_HZ` ticks.
- * @retval EOK        Slept until deadline (or yielded when `ticks == 0`).
- * @retval -EOVERFLOW `now + ticks` overflows `UINT64_MAX`.
- */
-int task_sleep_ticks(uint64_t ticks);
-
-/**
- * @brief Suspends the calling task for @p us microseconds (`0` yields).
- *
- * @param[in] us Relative sleep duration in microseconds.
- * @retval EOK        Slept until deadline (or yielded when `us == 0`).
- * @retval -EOVERFLOW Duration overflows `uint64_t` ticks or deadline.
- */
-int task_sleep_us(uint64_t us);
-
-/**
- * @brief Returns the currently executing task TCB (`NULL` before sched_start()).
- *
- * @return Pointer to current `task_t`.
- */
-static inline task_t *sched_current(void)
-{
-    return sched_current_task;
-}
-
-/**
- * @brief Looks up a task TCB pointer by slot index (`0..MAX_TASKS-1`).
- *
- * @param[in] id Slot index.
- * @return Pointer to `task_t`, or `NULL` if out of range or unoccupied.
- */
-task_t *sched_task(uint8_t id);
-
-/**
- * @brief Blocks the calling task on wait queue `[head, tail]` and releases @p irq_key.
- *
- * @param[in,out] head    Wait queue head slot index.
- * @param[in,out] tail    Wait queue tail slot index.
- * @param[in]     irq_key IRQ lock key held by caller (restored upon wakeup).
- * @pre Caller holds arch_irq_lock().
- */
-void sched_wait_enqueue(uint8_t *head, uint8_t *tail, uint32_t irq_key);
-
-/**
- * @brief Blocks the calling task on `[head, tail]` until woken or @p abs_deadline expires.
- *
- * @param[in,out] head         Wait queue head slot index.
- * @param[in,out] tail         Wait queue tail slot index.
- * @param[in]     abs_deadline Absolute deadline in `COUNTER_HZ` ticks.
- * @param[in]     irq_key      IRQ lock key held by caller.
- * @retval EOK        Woken by signal/wake before deadline.
- * @retval -ETIMEDOUT Deadline expired before wakeup.
- * @pre Caller holds arch_irq_lock().
- */
-int sched_wait_enqueue_until(uint8_t *head, uint8_t *tail, uint64_t abs_deadline, uint32_t irq_key);
-
-/**
- * @brief Wakes the head waiter on `[head, tail]` without rescheduling.
- *
- * @param[in,out] head Wait queue head slot index.
- * @param[in,out] tail Wait queue tail slot index.
- * @return Non-zero if woken task has higher priority than `sched_current()`, `0` otherwise.
- * @pre Caller holds arch_irq_lock().
- */
-int sched_wait_wake_one_nosched(uint8_t *head, uint8_t *tail);
-
-/**
- * @brief Wakes the head waiter on `[head, tail]` and reschedules if higher priority.
- *
- * @param[in,out] head Wait queue head slot index.
- * @param[in,out] tail Wait queue tail slot index.
- * @return `1` if a waiter was woken, `0` if empty.
- * @pre Caller holds arch_irq_lock().
- */
-int sched_wait_wake_one(uint8_t *head, uint8_t *tail);
-
-/**
- * @brief Wakes all waiters on `[head, tail]` and reschedules if any has higher priority.
- *
- * @param[in,out] head Wait queue head slot index.
- * @param[in,out] tail Wait queue tail slot index.
- * @return Number of waiters woken.
- * @pre Caller holds arch_irq_lock().
- */
-int sched_wait_wake_all(uint8_t *head, uint8_t *tail);
-
-/**
- * @brief Updates @p task's effective priority and repositions it if `TASK_READY`.
- *
- * @param[in,out] task     Target task TCB.
- * @param[in]     priority New priority (`0..MAX_PRIORITIES-2`).
- * @pre Caller holds arch_irq_lock().
- */
-void sched_set_priority(task_t *task, uint8_t priority);
-
-/**
- * @brief One-shot hardware deadline interrupt entry point invoked by the timer ISR.
- *
- * Expires due deadlines/timed waits, rotates round-robin if needed, re-arms the
- * next earliest deadline, and requests a reschedule if required.
- */
-void sched_timer_isr(void);
-
 #if ENABLE_TASK_ERRNO
 /**
  * @brief Returns a pointer to the calling task's `task_errno` slot (or boot fallback).
@@ -360,4 +194,8 @@ void sched_timer_isr(void);
 int *task_errno_ptr(void);
 #endif
 
-#endif /* SCHED_H */
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* KERNEL_TASK_H */

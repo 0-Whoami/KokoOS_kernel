@@ -3,8 +3,8 @@
  * @brief ARMv7E-M architecture HAL: PendSV, BASEPRI, atomic idle, MPU, FPU, and timer delegation.
  */
 
-#include "arch.h"
-#include "../../../src/sched_internal.h"
+#include <kernel/internal/arch.h>
+#include "../../../../src/sched_internal.h"
 
 #if HAS_MPU
 /** @brief Cortex-M MemoryManagement fault handler for MPU stack-guard violation. */
