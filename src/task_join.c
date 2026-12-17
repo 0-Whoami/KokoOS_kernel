@@ -14,7 +14,7 @@
 static void wake_joiner(task_t *task)
 {
     if (task->joiner != TASK_NONE) {
-        task_t *joiner = sched_slots[task->joiner];
+        task_t *joiner = sched_tcb(task->joiner);
         task->joiner   = TASK_NONE;
         if (joiner && joiner->state == TASK_BLOCKED) {
             joiner->state = TASK_READY;
@@ -36,12 +36,12 @@ void sched_join_on_exit(task_t *self, void *exit_value)
 
 int task_join(task_id_t id, void **out_value)
 {
-    if (id == 0u || id >= MAX_TASKS) {
+    if (id == 0u || (size_t)id >= sched_tcb_count()) {
         return -EINVAL;
     }
 
     uint32_t key    = arch_irq_lock();
-    task_t  *target = sched_slots[id];
+    task_t  *target = sched_tcb((uint8_t)id);
     if (!target || target == sched_current_task || target->state == TASK_UNUSED ||
         (target->flags & TASK_FLAG_DETACHED)) {
         arch_irq_unlock(key);
@@ -68,12 +68,12 @@ int task_join(task_id_t id, void **out_value)
 
 int task_detach(task_id_t id)
 {
-    if (id == 0u || id >= MAX_TASKS) {
+    if (id == 0u || (size_t)id >= sched_tcb_count()) {
         return -EINVAL;
     }
 
     uint32_t key    = arch_irq_lock();
-    task_t  *target = sched_slots[id];
+    task_t  *target = sched_tcb((uint8_t)id);
     if (!target || target->state == TASK_UNUSED) {
         arch_irq_unlock(key);
         return -EINVAL;

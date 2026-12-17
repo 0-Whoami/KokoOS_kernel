@@ -15,16 +15,28 @@
 #define TASK_FLAG_STATIC   0x02u
 /** @brief Task flag bit indicating the task is also queued in the deadline list for a timed wait. */
 #define TASK_FLAG_TIMED    0x04u
+/** @brief Task flag bit indicating a timed wait expired with `-ETIMEDOUT`. */
+#define TASK_FLAG_TIMEDOUT 0x08u
 
 /** @brief Lowest scheduler priority level, permanently assigned to the idle task. */
 #define IDLE_PRIORITY ((uint8_t)(MAX_PRIORITIES - 1))
 
-extern task_t  *sched_slots[MAX_TASKS];
+extern task_t   __start_tcbs[];
+extern task_t   __stop_tcbs[];
 extern task_t   sched_idle_task;
 extern uint32_t sched_ready_mask;
 extern uint8_t  sched_ready_head[MAX_PRIORITIES - 1];
 
-uint8_t sched_alloc_slot(void);
+static inline task_t *sched_tcb(uint8_t id)
+{
+    return &__start_tcbs[id];
+}
+
+static inline size_t sched_tcb_count(void)
+{
+    return (size_t)(__stop_tcbs - __start_tcbs);
+}
+
 void    sched_free_slot_only(task_t *t);
 void    sched_free_slot_and_tcb(task_t *t);
 void    sched_ready_enqueue(task_t *t);
@@ -40,7 +52,7 @@ void    sched_rearm_deadline_locked(tick_t now);
 void    sched_rotate_rr_locked(void);
 
 #if ENABLE_DYN_TASK
-void sched_dyn_init(void);
+void sched_dyn_reset(void);
 void sched_dyn_free(task_t *t);
 #endif
 

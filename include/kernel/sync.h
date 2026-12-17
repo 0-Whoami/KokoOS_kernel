@@ -9,6 +9,7 @@
 #include <kernel/config.h>
 #include <kernel/status.h>
 #include <kernel/task.h>
+#include <kernel/waitq.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -24,10 +25,9 @@ extern "C" {
  * All-bits-zero (`MUTEX_INITIALIZER` / `.bss`) is a valid unlocked state.
  */
 typedef struct mutex {
-    uint8_t owner;  /**< Owning task slot index (`TASK_NONE` when unlocked). */
-    uint8_t head;   /**< Wait queue head slot index (`TASK_NONE` when empty). */
-    uint8_t tail;   /**< Wait queue tail slot index (`TASK_NONE` when empty). */
+    uint8_t owner;  /**< Owning task index (`TASK_NONE` when unlocked). */
     uint8_t locked; /**< Non-zero when locked, `0` when unlocked. */
+    waitq_t wq;     /**< FIFO queue of tasks blocked waiting on this mutex. */
 #if MUTEX_PRIORITY_INHERIT
     struct mutex *next_held; /**< Intrusive list link on owner's `held_mutexes`. */
 #endif
@@ -39,8 +39,7 @@ typedef struct mutex {
  * All-bits-zero (`COND_INITIALIZER` / `.bss`) is a valid initialized state.
  */
 typedef struct cond {
-    uint8_t head; /**< Wait queue head slot index (`TASK_NONE` when empty). */
-    uint8_t tail; /**< Wait queue tail slot index (`TASK_NONE` when empty). */
+    waitq_t wq; /**< FIFO queue of tasks blocked waiting on condition signal. */
 } cond_t;
 
 #ifdef __cplusplus

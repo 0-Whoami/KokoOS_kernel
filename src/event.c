@@ -14,7 +14,7 @@ void event_set(event_t *ev, uint32_t mask)
     }
     uint32_t key = arch_irq_lock();
     ev->bits |= mask;
-    (void)sched_wait_wake_all(&ev->wq.head, &ev->wq.tail);
+    (void)sched_wait_wake_all(&ev->wq);
     arch_irq_unlock(key);
 }
 
@@ -35,7 +35,7 @@ uint32_t event_wait_any(event_t *ev, uint32_t mask)
     }
     uint32_t key = arch_irq_lock();
     while ((ev->bits & mask) == 0u) {
-        sched_wait_enqueue(&ev->wq.head, &ev->wq.tail, key);
+        sched_wait_enqueue(&ev->wq, key);
         key = arch_irq_lock();
     }
     uint32_t matched = ev->bits & mask;
@@ -51,7 +51,7 @@ uint32_t event_wait_all(event_t *ev, uint32_t mask)
     }
     uint32_t key = arch_irq_lock();
     while ((ev->bits & mask) != mask) {
-        sched_wait_enqueue(&ev->wq.head, &ev->wq.tail, key);
+        sched_wait_enqueue(&ev->wq, key);
         key = arch_irq_lock();
     }
     ev->bits &= ~mask;

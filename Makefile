@@ -202,20 +202,20 @@ test:
 	@$(MAKE) --no-print-directory TARGET=host BUILD=$(BUILD) TOOLCHAIN=$(TOOLCHAIN) KERNEL_MODULES="$(TEST_MODULES)" OUT_DIR=$(OUT_DIR) run-test
 
 .PHONY: run-test
-run-test: $(KERNEL_LIB) $(KERNEL_CONFIG_INC)/config.h
+run-test: $(KERNEL_LIB) $(KERNEL_CONFIG_INC)/config.h tests/tcbs.ld
 	@mkdir -p $(OBJ_DIR)/tests
 	@$(CC) $(CFLAGS) $(INC_FLAGS) $(MOD_FLAG_DEFS) -MMD -MP -MF $(OBJ_DIR)/tests/test_kernel.d \
-		tests/test_kernel.c $(KERNEL_LIB) $(LDFLAGS) -o $(TEST_BIN)
+		tests/test_kernel.c $(KERNEL_LIB) -Ttests/tcbs.ld $(LDFLAGS) -o $(TEST_BIN)
 	@./$(TEST_BIN)
 
 bench:
 	@$(MAKE) --no-print-directory TARGET=host BUILD=release TOOLCHAIN=$(TOOLCHAIN) KERNEL_MODULES="$(TEST_MODULES)" OUT_DIR=$(OUT_DIR) run-bench
 
 .PHONY: run-bench
-run-bench: $(KERNEL_LIB) $(KERNEL_CONFIG_INC)/config.h
+run-bench: $(KERNEL_LIB) $(KERNEL_CONFIG_INC)/config.h tests/tcbs.ld
 	@mkdir -p $(OBJ_DIR)/tests
 	@$(CC) $(CFLAGS) $(INC_FLAGS) $(MOD_FLAG_DEFS) -MMD -MP -MF $(OBJ_DIR)/tests/bench_kernel.d \
-		tests/bench_kernel.c $(KERNEL_LIB) $(LDFLAGS) -o $(BENCH_BIN)
+		tests/bench_kernel.c $(KERNEL_LIB) -Ttests/tcbs.ld $(LDFLAGS) -o $(BENCH_BIN)
 	@./$(BENCH_BIN)
 else
 test bench:

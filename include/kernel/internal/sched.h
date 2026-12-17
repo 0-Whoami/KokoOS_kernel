@@ -10,6 +10,7 @@
 #include <kernel/status.h>
 #include <kernel/task.h>
 #include <kernel/time.h>
+#include <kernel/waitq.h>
 
 /** @brief Currently executing task TCB (`NULL` before sched_start()). */
 extern task_t *sched_current_task;
@@ -34,13 +35,13 @@ static inline task_t *sched_current(void)
 
 task_t *sched_task(uint8_t id);
 
-void sched_wait_enqueue(uint8_t *head, uint8_t *tail, uint32_t irq_key);
-int  sched_wait_enqueue_until_now(uint8_t *head, uint8_t *tail, tick_t now,
+void sched_wait_enqueue(waitq_t *wq, uint32_t irq_key);
+int  sched_wait_enqueue_until_now(waitq_t *wq, tick_t now,
                                   tick_t abs_deadline, uint32_t irq_key);
-int  sched_wait_enqueue_until(uint8_t *head, uint8_t *tail, tick_t abs_deadline, uint32_t irq_key);
-int  sched_wait_wake_one_nosched(uint8_t *head, uint8_t *tail);
-int  sched_wait_wake_one(uint8_t *head, uint8_t *tail);
-int  sched_wait_wake_all(uint8_t *head, uint8_t *tail);
+int  sched_wait_enqueue_until(waitq_t *wq, tick_t abs_deadline, uint32_t irq_key);
+int  sched_wait_wake_one_nosched(waitq_t *wq);
+int  sched_wait_wake_one(waitq_t *wq);
+int  sched_wait_wake_all(waitq_t *wq);
 
 void sched_set_priority(task_t *task, uint8_t priority);
 void sched_timer_isr(void);

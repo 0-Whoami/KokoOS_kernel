@@ -8,6 +8,7 @@
 
 #include <kernel/config.h>
 #include <kernel/status.h>
+#include <kernel/task_layout.h>
 #include <kernel/time.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -16,68 +17,11 @@
 extern "C" {
 #endif
 
-/** @brief Sentinel task slot index indicating no task or empty queue link (`0` = idle / none). */
-#define TASK_NONE 0u
-
-/** @brief Opaque native task identifier (`0` = idle, `1..MAX_TASKS-1` = user tasks). */
-typedef uint16_t task_id_t;
-
-#if ENABLE_SYNC && MUTEX_PRIORITY_INHERIT
-struct mutex;
-#endif
-
-/**
- * @brief Lifecycle states of a kernel task control block (`task_t`).
- */
-typedef enum {
-    TASK_UNUSED = 0, /**< Slot is free/unallocated or already reclaimed. */
-    TASK_READY,      /**< Runnable and linked into a priority ready queue. */
-    TASK_RUNNING,    /**< Currently executing on the CPU (`sched_current()`). */
-    TASK_BLOCKED,    /**< Waiting on a synchronization object or task_join(). */
-    TASK_SLEEPING,   /**< Waiting on the deadline queue until `deadline`. */
-    TASK_DEAD,       /**< Exited via task_exit(); awaiting task_join() (`ENABLE_TASK_JOIN != 0`). */
-} task_state_t;
-
-/**
- * @brief Kernel Task Control Block (TCB) representing one scheduled task.
- */
-typedef struct task {
-    uint32_t     *stack_ptr;     /**< Saved stack pointer (must remain at offset 0). */
-#if ENABLE_STACK_GUARD || HAS_MPU
-    void         *stack_base;    /**< Lowest address of the task stack buffer. */
-#endif
-    tick_t        deadline;      /**< Absolute wake deadline in `COUNTER_HZ` ticks (`TASK_SLEEPING`). */
-#if ENABLE_TASK_JOIN
-    void         *exit_value;    /**< Exit value stored when `TASK_DEAD` for task_join(). */
-#endif
-#if ENABLE_TASK_ERRNO
-    int           task_errno;    /**< Per-task error slot when `ENABLE_TASK_ERRNO != 0`. */
-#endif
-#if ENABLE_SYNC && MUTEX_PRIORITY_INHERIT
-    struct mutex *held_mutexes;  /**< Intrusive list of mutexes currently owned by this task. */
-#endif
-    uint8_t       id;            /**< Task slot index in `sched_slots[]` (`0` = idle). */
-    uint8_t       priority;      /**< Current effective priority (`0` = highest, `MAX_PRIORITIES-1` = idle). */
-#if MUTEX_PRIORITY_INHERIT
-    uint8_t       base_priority; /**< Base priority before any mutex priority inheritance boost. */
-#endif
-    uint8_t       state;         /**< Current lifecycle state (`task_state_t`). */
-    uint8_t       flags;         /**< Internal flags (`0x01` = detached, `0x02` = static storage). */
-    uint8_t       next;          /**< Next task slot index in ready or wait queue (`TASK_NONE` if none). */
-    uint8_t       prev;          /**< Previous task slot index in ready or wait queue (`TASK_NONE` if none). */
-    uint8_t       timer_next;    /**< Next task slot index in deadline queue (`TASK_NONE` if none). */
-    uint8_t       timer_prev;    /**< Previous task slot index in deadline queue (`TASK_NONE` if none). */
-    uint8_t      *wait_head;     /**< Head pointer for timed wait cancellation on expiry (`NULL` if none). */
-    uint8_t      *wait_tail;     /**< Tail pointer for timed wait cancellation on expiry (`NULL` if none). */
-    int           wait_rc;       /**< Status delivered to timed waiter (`EOK` or `-ETIMEDOUT`). */
-#if ENABLE_TASK_JOIN
-    uint8_t       joiner;        /**< Slot index of task blocked in task_join() (`TASK_NONE` if none). */
-#endif
-} task_t;
-
 #ifdef __cplusplus
+#define TASK_ALIGNOF_(t)         alignof(t)
 #define TASK_STATIC_ASSERT_(c, m) static_assert((c), m)
 #else
+#define TASK_ALIGNOF_(t)         _Alignof(t)
 #define TASK_STATIC_ASSERT_(c, m) _Static_assert((c), m)
 #endif
 
@@ -91,7 +35,10 @@ typedef struct task {
     uint8_t name[(bytes)] __attribute__((aligned(TASK_STACK_ALIGN)))
 
 /**
- * @brief Defines static TCB (`<name>_tcb`) and `TASK_STACK_ALIGN`-aligned stack (`<name>_stack`).
+ * @brief Defines static section-placed TCB (`<name>_tcb`) and stack (`<name>_stack`).
+ *
+ * Places `<name>_tcb` in `.bss.tcbs.1` aligned to `task_t`'s natural alignment so
+ * task_create_static() derives its contiguous index from `(tcb - __start_tcbs)`.
  *
  * @param name        Identifier prefix generating `<name>_tcb` and `<name>_stack`.
  * @param stack_bytes Stack buffer size in bytes (`>= 512u`, `TASK_STACK_ALIGN`-aligned).
@@ -100,7 +47,8 @@ typedef struct task {
     TASK_STATIC_ASSERT_((stack_bytes) >= 512u, "Task stack must be >= 512 bytes");      \
     TASK_STATIC_ASSERT_(((stack_bytes) % TASK_STACK_ALIGN) == 0u,                       \
                         "Task stack size must be a multiple of TASK_STACK_ALIGN");      \
-    static task_t name##_tcb;                                                           \
+    static task_t name##_tcb                                                            \
+        __attribute__((section(".bss.tcbs.1"), used, aligned(TASK_ALIGNOF_(task_t))));  \
     static TASK_STACK_DEFINE(name##_stack, (stack_bytes))
 
 /**

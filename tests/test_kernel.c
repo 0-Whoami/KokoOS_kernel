@@ -471,8 +471,7 @@ static void *signal_driver(void *arg)
     return NULL;
 }
 
-static task_t static_tcb;
-static TASK_STACK_DEFINE(static_stack, DEFAULT_STACK_SIZE);
+TASK_DEFINE(static, DEFAULT_STACK_SIZE);
 static volatile int static_det_done;
 
 static void *static_join_worker(void *arg)

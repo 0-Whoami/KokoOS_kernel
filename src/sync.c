@@ -62,8 +62,8 @@ static void mutex_restore_priority_locked(mutex_t *m, task_t *self)
         return;
     }
     for (mutex_t *held = self->held_mutexes; held != NULL; held = held->next_held) {
-        for (uint8_t wid = held->head; wid != TASK_NONE;) {
-            task_t *w = sched_slots[wid];
+        for (uint8_t wid = held->wq.head; wid != TASK_NONE;) {
+            task_t *w = sched_tcb(wid);
             if (w->priority < best_prio) {
                 best_prio = w->priority;
             }
@@ -92,11 +92,11 @@ static int mutex_release_locked(mutex_t *m, task_t *self, int allow_resched)
 
     m->locked = 0u;
     m->owner  = TASK_NONE;
-    if (m->head != TASK_NONE) {
+    if (m->wq.head != TASK_NONE) {
         if (allow_resched) {
-            sched_wait_wake_one(&m->head, &m->tail);
+            sched_wait_wake_one(&m->wq);
         } else {
-            sched_wait_wake_one_nosched(&m->head, &m->tail);
+            sched_wait_wake_one_nosched(&m->wq);
         }
     }
     return EOK;
@@ -132,12 +132,12 @@ int mutex_lock(mutex_t *m)
     task_t  *self = sched_current();
     while (m->locked) {
 #if MUTEX_PRIORITY_INHERIT
-        task_t *owner = (m->owner != TASK_NONE) ? sched_slots[m->owner] : NULL;
+        task_t *owner = (m->owner != TASK_NONE) ? sched_tcb(m->owner) : NULL;
         if (owner && self && self->priority < owner->priority) {
             sched_set_priority(owner, self->priority);
         }
 #endif
-        sched_wait_enqueue(&m->head, &m->tail, key);
+        sched_wait_enqueue(&m->wq, key);
         key = arch_irq_lock();
     }
 
@@ -178,8 +178,7 @@ int cond_init(cond_t *c)
     if (!c) {
         return -EINVAL;
     }
-    c->head = TASK_NONE;
-    c->tail = TASK_NONE;
+    waitq_init(&c->wq);
     return EOK;
 }
 
@@ -189,7 +188,7 @@ int cond_destroy(cond_t *c)
         return -EINVAL;
     }
     uint32_t key = arch_irq_lock();
-    int      rc  = (c->head != TASK_NONE) ? -EBUSY : EOK;
+    int      rc  = (c->wq.head != TASK_NONE) ? -EBUSY : EOK;
     arch_irq_unlock(key);
     return rc;
 }
@@ -205,7 +204,7 @@ int cond_wait(cond_t *c, mutex_t *m)
         arch_irq_unlock(key);
         return rc;
     }
-    sched_wait_enqueue(&c->head, &c->tail, key);
+    sched_wait_enqueue(&c->wq, key);
     return mutex_lock(m);
 }
 
@@ -228,7 +227,7 @@ int cond_wait_timeout_us(cond_t *c, mutex_t *m, uint64_t timeout_us)
         return rc;
     }
 
-    int wrc = sched_wait_enqueue_until_now(&c->head, &c->tail, now,
+    int wrc = sched_wait_enqueue_until_now(&c->wq, now,
                                            (tick_t)(now + ticks), key);
     (void)mutex_lock(m);
     return wrc;
@@ -240,7 +239,7 @@ int cond_signal(cond_t *c)
         return -EINVAL;
     }
     uint32_t key = arch_irq_lock();
-    sched_wait_wake_one(&c->head, &c->tail);
+    sched_wait_wake_one(&c->wq);
     arch_irq_unlock(key);
     return EOK;
 }
@@ -251,7 +250,7 @@ int cond_broadcast(cond_t *c)
         return -EINVAL;
     }
     uint32_t key = arch_irq_lock();
-    sched_wait_wake_all(&c->head, &c->tail);
+    sched_wait_wake_all(&c->wq);
     arch_irq_unlock(key);
     return EOK;
 }

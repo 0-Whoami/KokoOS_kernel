@@ -10,11 +10,12 @@
 
 _Static_assert(offsetof(task_t, stack_ptr) == 0,
                "stack_ptr must be the first member of task_t");
+_Static_assert(TASK_NONE == 0u, "TASK_NONE must be 0");
+_Static_assert(TASK_UNUSED == 0u, "TASK_UNUSED must be 0");
 
-/** @brief Table of active TCB pointers indexed by slot ID (`0..MAX_TASKS-1`; `0` = idle). */
-task_t *sched_slots[MAX_TASKS];
-/** @brief Static TCB for the system idle task (slot `0`, `IDLE_PRIORITY`). */
-task_t sched_idle_task;
+/** @brief Static TCB for the system idle task (index `0`, `IDLE_PRIORITY`) in `.bss.tcbs.0`. */
+task_t sched_idle_task
+    __attribute__((section(".bss.tcbs.0"), used, aligned(_Alignof(task_t))));
 /** @brief Aligned stack buffer for the idle task. */
 static uint8_t idle_stack[IDLE_STACK_SIZE] __attribute__((aligned(TASK_STACK_ALIGN)));
 
@@ -32,13 +33,8 @@ static uint8_t sleep_head;
 task_t *sched_current_task;
 /** @brief Task TCB queued for deferred PendSV switch (`NULL` on host or when none pending). */
 task_t *sched_pending_next_task;
-/** @brief Number of live user tasks (`0..MAX_TASKS-1`, excluding idle). */
+/** @brief Number of live user tasks (excluding idle). */
 static uint16_t active_user_tasks;
-
-#if MAX_TASKS <= 32
-/** @brief Bitmask of free user task slots (`1..MAX_TASKS-1`; 1 = free). */
-static uint32_t free_slots_mask;
-#endif
 
 /** @brief Registered optional idle enter/exit callbacks (invoked unlocked around sleep). */
 static sched_idle_hook_t idle_enter_hook;
@@ -70,14 +66,14 @@ static uint8_t rr_active;
 static void list_append(uint8_t *head, uint8_t *tail, task_t *task)
 {
     KERNEL_ASSERT(task != NULL);
-    KERNEL_ASSERT(task->id < MAX_TASKS);
+    KERNEL_ASSERT((size_t)task->id < sched_tcb_count());
     KERNEL_ASSERT(task->next == TASK_NONE && task->prev == TASK_NONE);
     uint8_t id       = task->id;
     uint8_t old_tail = *tail;
     task->next       = TASK_NONE;
     task->prev       = old_tail;
     if (old_tail != TASK_NONE) {
-        sched_slots[old_tail]->next = id;
+        sched_tcb(old_tail)->next = id;
     } else {
         *head = id;
     }
@@ -90,12 +86,12 @@ static void list_append(uint8_t *head, uint8_t *tail, task_t *task)
 static void list_remove(uint8_t *head, uint8_t *tail, task_t *task)
 {
     if (task->prev != TASK_NONE) {
-        sched_slots[task->prev]->next = task->next;
+        sched_tcb(task->prev)->next = task->next;
     } else {
         *head = task->next;
     }
     if (task->next != TASK_NONE) {
-        sched_slots[task->next]->prev = task->prev;
+        sched_tcb(task->next)->prev = task->prev;
     } else {
         *tail = task->prev;
     }
@@ -139,24 +135,24 @@ static void deadline_insert(task_t *task, tick_t abs_tick)
     task->timer_next = TASK_NONE;
 
     if (sleep_head == TASK_NONE ||
-        deadline_before(abs_tick, sched_slots[sleep_head]->deadline)) {
+        deadline_before(abs_tick, sched_tcb(sleep_head)->deadline)) {
         task->timer_next = sleep_head;
         if (sleep_head != TASK_NONE) {
-            sched_slots[sleep_head]->timer_prev = id;
+            sched_tcb(sleep_head)->timer_prev = id;
         }
         sleep_head = id;
         return;
     }
 
-    task_t *cur = sched_slots[sleep_head];
+    task_t *cur = sched_tcb(sleep_head);
     while (cur->timer_next != TASK_NONE &&
-           !deadline_before(abs_tick, sched_slots[cur->timer_next]->deadline)) {
-        cur = sched_slots[cur->timer_next];
+           !deadline_before(abs_tick, sched_tcb(cur->timer_next)->deadline)) {
+        cur = sched_tcb(cur->timer_next);
     }
     task->timer_next = cur->timer_next;
     task->timer_prev = cur->id;
     if (cur->timer_next != TASK_NONE) {
-        sched_slots[cur->timer_next]->timer_prev = id;
+        sched_tcb(cur->timer_next)->timer_prev = id;
     }
     cur->timer_next = id;
 }
@@ -167,12 +163,12 @@ static void deadline_insert(task_t *task, tick_t abs_tick)
 static void deadline_remove(task_t *task)
 {
     if (task->timer_prev != TASK_NONE) {
-        sched_slots[task->timer_prev]->timer_next = task->timer_next;
+        sched_tcb(task->timer_prev)->timer_next = task->timer_next;
     } else if (sleep_head == task->id) {
         sleep_head = task->timer_next;
     }
     if (task->timer_next != TASK_NONE) {
-        sched_slots[task->timer_next]->timer_prev = task->timer_prev;
+        sched_tcb(task->timer_next)->timer_prev = task->timer_prev;
     }
     task->timer_next = TASK_NONE;
     task->timer_prev = TASK_NONE;
@@ -181,7 +177,7 @@ static void deadline_remove(task_t *task)
 static void rearm_deadline_locked(uint8_t have_now, tick_t now)
 {
     int    has_sleep = (sleep_head != TASK_NONE);
-    tick_t earliest  = has_sleep ? sched_slots[sleep_head]->deadline : (tick_t)0;
+    tick_t earliest  = has_sleep ? sched_tcb(sleep_head)->deadline : (tick_t)0;
 
 #if RR_SLICE_US > 0
     task_t *cur = sched_current_task;
@@ -229,23 +225,21 @@ void sched_rearm_deadline_locked(tick_t now)
 void sched_deadline_sync_locked(tick_t now)
 {
     while (sleep_head != TASK_NONE &&
-           !deadline_before(now, sched_slots[sleep_head]->deadline)) {
-        task_t *task = sched_slots[sleep_head];
+           !deadline_before(now, sched_tcb(sleep_head)->deadline)) {
+        task_t *task = sched_tcb(sleep_head);
         sleep_head   = task->timer_next;
         if (sleep_head != TASK_NONE) {
-            sched_slots[sleep_head]->timer_prev = TASK_NONE;
+            sched_tcb(sleep_head)->timer_prev = TASK_NONE;
         }
         task->timer_next = TASK_NONE;
         task->timer_prev = TASK_NONE;
 
         if (task->flags & TASK_FLAG_TIMED) {
-            task->flags &= (uint8_t)~TASK_FLAG_TIMED;
-            if (task->wait_head && task->wait_tail) {
-                list_remove(task->wait_head, task->wait_tail, task);
+            task->flags = (uint8_t)((task->flags & ~TASK_FLAG_TIMED) | TASK_FLAG_TIMEDOUT);
+            if (task->waitq) {
+                list_remove(&task->waitq->head, &task->waitq->tail, task);
+                task->waitq = NULL;
             }
-            task->wait_head = NULL;
-            task->wait_tail = NULL;
-            task->wait_rc   = -ETIMEDOUT;
         }
         task->state = TASK_READY;
         sched_ready_enqueue(task);
@@ -285,7 +279,7 @@ void sched_rotate_rr_locked(void)
     }
     prev->state = TASK_READY;
     sched_ready_enqueue(prev);
-    task_t *next = sched_slots[sched_ready_head[prio]];
+    task_t *next = sched_tcb(sched_ready_head[prio]);
     sched_ready_dequeue(next);
     switch_to_locked(prev, next);
 #endif
@@ -338,7 +332,7 @@ static void reschedule_with_now_locked(uint8_t have_now, tick_t now)
         }
     }
 
-    task_t *next = sched_slots[sched_ready_head[prio]];
+    task_t *next = sched_tcb(sched_ready_head[prio]);
     sched_ready_dequeue(next);
     switch_to_locked(prev, next);
     rearm_deadline_locked(have_now, now);
@@ -426,33 +420,9 @@ static void *idle_entry(void *arg)
     return NULL;
 }
 
-uint8_t sched_alloc_slot(void)
-{
-#if MAX_TASKS <= 32
-    if (free_slots_mask == 0u) {
-        return TASK_NONE;
-    }
-    uint8_t slot = (uint8_t)arch_count_trailing_zeros32(free_slots_mask);
-    free_slots_mask &= ~(1u << slot);
-    return slot;
-#else
-    for (uint8_t i = 1; i < MAX_TASKS; i++) {
-        if (sched_slots[i] == NULL) {
-            return i;
-        }
-    }
-    return TASK_NONE;
-#endif
-}
-
 void sched_free_slot_only(task_t *t)
 {
-    uint8_t id      = t->id;
-    sched_slots[id] = NULL;
-    t->state        = TASK_UNUSED;
-#if MAX_TASKS <= 32
-    free_slots_mask |= (1u << id);
-#endif
+    t->state = TASK_UNUSED;
 }
 
 void sched_free_slot_and_tcb(task_t *t)
@@ -470,7 +440,6 @@ static void task_setup(task_t *tcb, uint8_t slot_id,
                        uint8_t priority, uint8_t flags,
                        void *(*entry)(void *), void *arg)
 {
-    sched_slots[slot_id] = tcb;
     tcb->id              = slot_id;
     tcb->deadline        = (tick_t)0;
 #if ENABLE_TASK_JOIN
@@ -492,9 +461,7 @@ static void task_setup(task_t *tcb, uint8_t slot_id,
     tcb->prev            = TASK_NONE;
     tcb->timer_next      = TASK_NONE;
     tcb->timer_prev      = TASK_NONE;
-    tcb->wait_head       = NULL;
-    tcb->wait_tail       = NULL;
-    tcb->wait_rc         = EOK;
+    tcb->waitq           = NULL;
 #if ENABLE_STACK_GUARD || HAS_MPU
     tcb->stack_base      = stack_addr;
 #endif
@@ -536,9 +503,10 @@ void sched_set_idle_hooks(sched_idle_hook_t on_enter, sched_idle_hook_t on_exit)
     arch_irq_unlock(key);
 }
 
-void sched_init(void)
+#if TARGET_HOST
+/** @brief Resets all scheduler globals and TCB states between host unit test suites. */
+static void sched_reset(void)
 {
-    arch_init();
     sched_ready_mask        = 0u;
     sleep_head              = TASK_NONE;
     sched_current_task      = NULL;
@@ -555,22 +523,25 @@ void sched_init(void)
 #if ENABLE_TASK_ERRNO
     sched_boot_errno = 0;
 #endif
-#if MAX_TASKS <= 32
-    free_slots_mask = (0xFFFFFFFFu >> (32u - MAX_TASKS)) & ~1u;
-#endif
-
     for (uint16_t i = 0; i < MAX_PRIORITIES - 1; i++) {
         sched_ready_head[i] = TASK_NONE;
         ready_tail[i]       = TASK_NONE;
     }
-    for (uint16_t i = 0; i < MAX_TASKS; i++) {
-        sched_slots[i] = NULL;
+    for (task_t *t = __start_tcbs; t < __stop_tcbs; t++) {
+        t->state = TASK_UNUSED;
     }
-
 #if ENABLE_DYN_TASK
-    sched_dyn_init();
+    sched_dyn_reset();
+#endif
+}
 #endif
 
+void sched_init(void)
+{
+#if TARGET_HOST
+    sched_reset();
+#endif
+    arch_init();
     task_setup(&sched_idle_task, 0u, idle_stack, IDLE_STACK_SIZE, IDLE_PRIORITY,
                TASK_FLAG_DETACHED | TASK_FLAG_STATIC, idle_entry, NULL);
 }
@@ -586,7 +557,7 @@ void sched_start(void)
     task_t *first = &sched_idle_task;
     if (sched_ready_mask != 0u) {
         uint32_t prio = arch_count_trailing_zeros32(sched_ready_mask);
-        first         = sched_slots[sched_ready_head[prio]];
+        first         = sched_tcb(sched_ready_head[prio]);
         sched_ready_dequeue(first);
     }
     first->state       = TASK_RUNNING;
@@ -609,14 +580,21 @@ int task_create_static(task_t *tcb, void *stack_addr, size_t stack_bytes,
         return -EINVAL;
     }
 
-    uint32_t key     = arch_irq_lock();
-    uint8_t  slot_id = sched_alloc_slot();
-    if (slot_id == TASK_NONE) {
-        arch_irq_unlock(key);
-        return -EAGAIN;
+    KERNEL_ASSERT((uintptr_t)tcb > (uintptr_t)__start_tcbs &&
+                  (uintptr_t)tcb < (uintptr_t)__stop_tcbs);
+    if ((uintptr_t)tcb <= (uintptr_t)__start_tcbs ||
+        (uintptr_t)tcb >= (uintptr_t)__stop_tcbs) {
+        return -EINVAL;
     }
 
-    uint8_t flags = (uint8_t)(TASK_FLAG_STATIC | (detached ? TASK_FLAG_DETACHED : 0u));
+    uint32_t key = arch_irq_lock();
+    if (tcb->state != TASK_UNUSED) {
+        arch_irq_unlock(key);
+        return -EBUSY;
+    }
+
+    uint8_t slot_id = (uint8_t)(tcb - __start_tcbs);
+    uint8_t flags   = (uint8_t)(TASK_FLAG_STATIC | (detached ? TASK_FLAG_DETACHED : 0u));
     sched_task_init_and_schedule(tcb, slot_id, stack_addr, stack_bytes, priority,
                                  flags, entry, arg, out_id);
     arch_irq_unlock(key);
@@ -767,22 +745,21 @@ int task_sleep_us(uint64_t us)
 
 task_t *sched_task(uint8_t id)
 {
-    return (id < MAX_TASKS) ? sched_slots[id] : NULL;
+    return ((size_t)id < sched_tcb_count()) ? sched_tcb(id) : NULL;
 }
 
-void sched_wait_enqueue(uint8_t *head, uint8_t *tail, uint32_t irq_key)
+void sched_wait_enqueue(waitq_t *wq, uint32_t irq_key)
 {
-    task_t *self    = sched_current_task;
-    self->wait_rc   = EOK;
-    self->wait_head = NULL;
-    self->wait_tail = NULL;
-    list_append(head, tail, self);
-    self->state = TASK_BLOCKED;
+    task_t *self = sched_current_task;
+    self->flags &= (uint8_t)~(TASK_FLAG_TIMED | TASK_FLAG_TIMEDOUT);
+    self->waitq  = NULL;
+    list_append(&wq->head, &wq->tail, self);
+    self->state  = TASK_BLOCKED;
     sched_reschedule_locked();
     arch_irq_unlock(irq_key);
 }
 
-int sched_wait_enqueue_until_now(uint8_t *head, uint8_t *tail, tick_t now,
+int sched_wait_enqueue_until_now(waitq_t *wq, tick_t now,
                                  tick_t abs_deadline, uint32_t irq_key)
 {
     if (!deadline_before(now, abs_deadline)) {
@@ -790,55 +767,52 @@ int sched_wait_enqueue_until_now(uint8_t *head, uint8_t *tail, tick_t now,
         return -ETIMEDOUT;
     }
 
-    task_t *self    = sched_current_task;
-    self->wait_rc   = EOK;
-    self->wait_head = head;
-    self->wait_tail = tail;
-    self->flags |= TASK_FLAG_TIMED;
-    list_append(head, tail, self);
+    task_t *self = sched_current_task;
+    self->waitq  = wq;
+    self->flags  = (uint8_t)((self->flags & ~TASK_FLAG_TIMEDOUT) | TASK_FLAG_TIMED);
+    list_append(&wq->head, &wq->tail, self);
     deadline_insert(self, abs_deadline);
     self->state = TASK_BLOCKED;
 
     reschedule_with_now_locked(1u, now);
-    int rc = self->wait_rc;
+    int rc = (self->flags & TASK_FLAG_TIMEDOUT) ? -ETIMEDOUT : EOK;
+    self->flags &= (uint8_t)~TASK_FLAG_TIMEDOUT;
     arch_irq_unlock(irq_key);
     return rc;
 }
 
-int sched_wait_enqueue_until(uint8_t *head, uint8_t *tail, tick_t abs_deadline, uint32_t irq_key)
+int sched_wait_enqueue_until(waitq_t *wq, tick_t abs_deadline, uint32_t irq_key)
 {
-    return sched_wait_enqueue_until_now(head, tail, arch_counter_read(), abs_deadline, irq_key);
+    return sched_wait_enqueue_until_now(wq, arch_counter_read(), abs_deadline, irq_key);
 }
 
-static task_t *wait_wake_one_locked(uint8_t *head, uint8_t *tail)
+static task_t *wait_wake_one_locked(waitq_t *wq)
 {
-    if (*head == TASK_NONE) {
+    if (wq->head == TASK_NONE) {
         return NULL;
     }
 
-    task_t *task = sched_slots[*head];
-    list_remove(head, tail, task);
+    task_t *task = sched_tcb(wq->head);
+    list_remove(&wq->head, &wq->tail, task);
     if (task->flags & TASK_FLAG_TIMED) {
-        task->flags &= (uint8_t)~TASK_FLAG_TIMED;
+        task->flags &= (uint8_t)~(TASK_FLAG_TIMED | TASK_FLAG_TIMEDOUT);
         deadline_remove(task);
-        task->wait_head = NULL;
-        task->wait_tail = NULL;
-        task->wait_rc   = EOK;
+        task->waitq = NULL;
     }
     task->state = TASK_READY;
     sched_ready_enqueue(task);
     return task;
 }
 
-int sched_wait_wake_one_nosched(uint8_t *head, uint8_t *tail)
+int sched_wait_wake_one_nosched(waitq_t *wq)
 {
-    task_t *task = wait_wake_one_locked(head, tail);
+    task_t *task = wait_wake_one_locked(wq);
     return (task && sched_current_task && task->priority < sched_current_task->priority) ? 1 : 0;
 }
 
-int sched_wait_wake_one(uint8_t *head, uint8_t *tail)
+int sched_wait_wake_one(waitq_t *wq)
 {
-    task_t *task = wait_wake_one_locked(head, tail);
+    task_t *task = wait_wake_one_locked(wq);
     if (!task) {
         return 0;
     }
@@ -850,12 +824,12 @@ int sched_wait_wake_one(uint8_t *head, uint8_t *tail)
     return 1;
 }
 
-int sched_wait_wake_all(uint8_t *head, uint8_t *tail)
+int sched_wait_wake_all(waitq_t *wq)
 {
     int woken   = 0;
     int preempt = 0;
-    while (*head != TASK_NONE) {
-        task_t *task = wait_wake_one_locked(head, tail);
+    while (wq->head != TASK_NONE) {
+        task_t *task = wait_wake_one_locked(wq);
         if (sched_current_task && task->priority < sched_current_task->priority) {
             preempt = 1;
         }
@@ -872,23 +846,23 @@ int sched_wait_wake_all(uint8_t *head, uint8_t *tail)
 void waitq_wait(waitq_t *wq)
 {
     uint32_t key = arch_irq_lock();
-    sched_wait_enqueue(&wq->head, &wq->tail, key);
+    sched_wait_enqueue(wq, key);
 }
 
 void waitq_wait_locked(waitq_t *wq, uint32_t irq_key)
 {
-    sched_wait_enqueue(&wq->head, &wq->tail, irq_key);
+    sched_wait_enqueue(wq, irq_key);
 }
 
 int waitq_wait_until_locked(waitq_t *wq, tick_t abs_deadline, uint32_t irq_key)
 {
-    return sched_wait_enqueue_until(&wq->head, &wq->tail, abs_deadline, irq_key);
+    return sched_wait_enqueue_until(wq, abs_deadline, irq_key);
 }
 
 int waitq_wake_one(waitq_t *wq)
 {
     uint32_t key   = arch_irq_lock();
-    int      woken = sched_wait_wake_one(&wq->head, &wq->tail);
+    int      woken = sched_wait_wake_one(wq);
     arch_irq_unlock(key);
     return woken;
 }
@@ -896,7 +870,7 @@ int waitq_wake_one(waitq_t *wq)
 int waitq_wake_all(waitq_t *wq)
 {
     uint32_t key   = arch_irq_lock();
-    int      woken = sched_wait_wake_all(&wq->head, &wq->tail);
+    int      woken = sched_wait_wake_all(wq);
     arch_irq_unlock(key);
     return woken;
 }
