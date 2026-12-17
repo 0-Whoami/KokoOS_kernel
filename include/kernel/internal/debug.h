@@ -1,5 +1,5 @@
 /**
- * @file kernel/include/kernel_debug.h
+ * @file kernel/include/kernel/internal/debug.h
  * @brief Debug-only internal invariant assertions (zero-cost in release builds).
  */
 

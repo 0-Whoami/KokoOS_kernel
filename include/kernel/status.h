@@ -1,5 +1,5 @@
 /**
- * @file kernel/include/kernel_status.h
+ * @file kernel/include/kernel/status.h
  * @brief Unified standard errno status codes (`EOK` on success, `-Exxx` on failure).
  */
 

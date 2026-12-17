@@ -1,5 +1,5 @@
 /**
- * @file kernel/include/kernel_config.h
+ * @file kernel/include/kernel/config.h
  * @brief Single-source compile-time kernel configuration and derived architectural constants.
  */
 

@@ -1,5 +1,5 @@
 /**
- * @file kernel/arch/arm/armv7em/arch.c
+ * @file kernel/arch/arm/armv7em/src/arch.c
  * @brief ARMv7E-M architecture HAL: PendSV, BASEPRI, atomic idle, MPU, FPU, and timer delegation.
  */
 

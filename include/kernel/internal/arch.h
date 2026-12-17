@@ -1,5 +1,5 @@
 /**
- * @file kernel/include/arch.h
+ * @file kernel/include/kernel/internal/arch.h
  * @brief Architecture and board timer contract implemented by each target port.
  */
 

@@ -1,5 +1,5 @@
 /**
- * @file kernel/include/config_check.h
+ * @file kernel/include/kernel/config_check.h
  * @brief Compile-time `_Static_assert` validation for every KokoOS configuration key.
  */
 

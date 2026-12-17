@@ -1,5 +1,5 @@
 /**
- * @file kernel/arch/arm/armv7em/context.S
+ * @file kernel/arch/arm/armv7em/src/context.S
  * @brief ARMv7E-M context switch (PendSV_Handler) and initial task launch (arch_start_first_task).
  */
 

@@ -1,5 +1,5 @@
 /**
- * @file kernel/arch/host/arch.c
+ * @file kernel/arch/host/src/arch.c
  * @brief Host (POSIX/Linux) architecture HAL with ucontext_t fibers and CLOCK_MONOTONIC / fake-clock support.
  */
 

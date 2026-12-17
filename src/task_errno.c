@@ -1,5 +1,5 @@
 /**
- * @file kernel/modules/task_errno.c
+ * @file kernel/src/task_errno.c
  * @brief Optional per-task error slot storage (`ENABLE_TASK_ERRNO`).
  */
 

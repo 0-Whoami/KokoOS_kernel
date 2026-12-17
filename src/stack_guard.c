@@ -1,5 +1,5 @@
 /**
- * @file kernel/modules/stack_guard.c
+ * @file kernel/src/stack_guard.c
  * @brief Optional stack-overflow canary fault dispatch (`ENABLE_STACK_GUARD`).
  */
 

@@ -1,5 +1,5 @@
 /**
- * @file kernel/modules/task_join.c
+ * @file kernel/src/task_join.c
  * @brief Optional task join and detach lifecycle management (`ENABLE_TASK_JOIN`).
  */
 

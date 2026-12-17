@@ -1,5 +1,5 @@
 /**
- * @file kernel/arch/arm/armv7em/arch_inline.h
+ * @file kernel/arch/arm/armv7em/include/arch_inline.h
  * @brief Inline fast-path HAL primitives for ARMv7E-M (PendSV and BASEPRI).
  */
 
