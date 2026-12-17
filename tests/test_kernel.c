@@ -122,13 +122,17 @@ static void *sync_test_driver(void *arg)
 /* --- Multi-mutex nested priority inheritance test --- */
 static MUTEX_DEFINE(pi_m1);
 static MUTEX_DEFINE(pi_m2);
+static MUTEX_DEFINE(pi_m3);
 static volatile uint8_t pi_prio_after_m2_unlock;
 static volatile uint8_t pi_prio_after_m1_unlock;
+static volatile uint8_t pi_prio_after_m3_unlock;
+static volatile uint8_t pi_prio_after_m1_ooo;
 static volatile int     pi_low_ready;
 
 TASK_DEFINE(pi_low_task, DEFAULT_STACK_SIZE);
 TASK_DEFINE(pi_med_task, DEFAULT_STACK_SIZE);
 TASK_DEFINE(pi_high_task, DEFAULT_STACK_SIZE);
+TASK_DEFINE(pi_med2_task, DEFAULT_STACK_SIZE);
 
 static void *pi_low_worker(void *arg)
 {
@@ -156,6 +160,14 @@ static void *pi_med_worker(void *arg)
     return NULL;
 }
 
+static void *pi_med2_worker(void *arg)
+{
+    (void)arg;
+    ASSERT_TRUE(mutex_lock(&pi_m2) == EOK);
+    ASSERT_TRUE(mutex_unlock(&pi_m2) == EOK);
+    return NULL;
+}
+
 static void *pi_high_worker(void *arg)
 {
     (void)arg;
@@ -164,11 +176,41 @@ static void *pi_high_worker(void *arg)
     return NULL;
 }
 
+static void *pi_high3_worker(void *arg)
+{
+    (void)arg;
+    ASSERT_TRUE(mutex_lock(&pi_m3) == EOK);
+    ASSERT_TRUE(mutex_unlock(&pi_m3) == EOK);
+    return NULL;
+}
+
+static void *pi_ooo_low_worker(void *arg)
+{
+    (void)arg;
+    ASSERT_TRUE(mutex_lock(&pi_m1) == EOK);
+    ASSERT_TRUE(mutex_lock(&pi_m2) == EOK);
+    ASSERT_TRUE(mutex_lock(&pi_m3) == EOK);
+    pi_low_ready = 1;
+    while (sched_current()->priority != 3u) {
+        task_yield();
+    }
+    /* Unlock m3 (prio 3) -> must keep prio 8 from m2 (not 12 from m1, not 22 base). */
+    ASSERT_TRUE(mutex_unlock(&pi_m3) == EOK);
+    pi_prio_after_m3_unlock = sched_current()->priority;
+    /* Unlock m1 (prio 12) out of order -> must still keep prio 8 from m2. */
+    ASSERT_TRUE(mutex_unlock(&pi_m1) == EOK);
+    pi_prio_after_m1_ooo = sched_current()->priority;
+    ASSERT_TRUE(mutex_unlock(&pi_m2) == EOK);
+    pi_prio_after_m1_unlock = sched_current()->priority;
+    return NULL;
+}
+
 static void *pi_orchestrator(void *arg)
 {
     (void)arg;
     task_id_t low_id  = 0u;
     task_id_t med_id  = 0u;
+    task_id_t med2_id = 0u;
     task_id_t high_id = 0u;
     pi_low_ready      = 0;
 
@@ -187,6 +229,27 @@ static void *pi_orchestrator(void *arg)
     ASSERT_TRUE(task_join(med_id, NULL) == EOK);
     ASSERT_TRUE(task_join(high_id, NULL) == EOK);
     ASSERT_TRUE(pi_prio_after_m2_unlock == 10u);
+    ASSERT_TRUE(pi_prio_after_m1_unlock == 22u);
+
+    /* Nested 3-mutex out-of-order unlock regression check */
+    pi_low_ready = 0;
+    ASSERT_TRUE(task_create_static(&pi_low_task_tcb, pi_low_task_stack, sizeof(pi_low_task_stack),
+                                   22u, 0u, pi_ooo_low_worker, NULL, &low_id) == EOK);
+    while (!pi_low_ready) {
+        task_sleep_ticks(1ULL);
+    }
+    ASSERT_TRUE(task_create_static(&pi_med_task_tcb, pi_med_task_stack, sizeof(pi_med_task_stack),
+                                   12u, 0u, pi_med_worker, NULL, &med_id) == EOK);
+    ASSERT_TRUE(task_create_static(&pi_med2_task_tcb, pi_med2_task_stack, sizeof(pi_med2_task_stack),
+                                   8u, 0u, pi_med2_worker, NULL, &med2_id) == EOK);
+    ASSERT_TRUE(task_create_static(&pi_high_task_tcb, pi_high_task_stack, sizeof(pi_high_task_stack),
+                                   3u, 0u, pi_high3_worker, NULL, &high_id) == EOK);
+    ASSERT_TRUE(task_join(low_id, NULL) == EOK);
+    ASSERT_TRUE(task_join(med_id, NULL) == EOK);
+    ASSERT_TRUE(task_join(med2_id, NULL) == EOK);
+    ASSERT_TRUE(task_join(high_id, NULL) == EOK);
+    ASSERT_TRUE(pi_prio_after_m3_unlock == 8u);
+    ASSERT_TRUE(pi_prio_after_m1_ooo == 8u);
     ASSERT_TRUE(pi_prio_after_m1_unlock == 22u);
     return NULL;
 }

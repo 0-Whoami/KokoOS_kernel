@@ -8,7 +8,6 @@
 
 #include <kernel/config.h>
 #include <kernel/status.h>
-#include <kernel/sync_storage.h>
 #include <kernel/task.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -19,96 +18,38 @@ extern "C" {
 
 #if ENABLE_SYNC
 
-/** @brief Default non-recursive mutex type. */
-#define MUTEX_NORMAL 0u
-
-/** @brief Kernel handle aliases the exact opaque type allocated by applications. */
-typedef struct mutex mutex_t;
-typedef struct cond cond_t;
-
-#define MUTEX_STATE_OFFSET (sizeof(void *) * (MUTEX_PRIORITY_INHERIT ? 1u : 0u))
-#define MUTEX_OWNER_OFFSET (MUTEX_STATE_OFFSET + 0u)
-#define MUTEX_HEAD_OFFSET  (MUTEX_STATE_OFFSET + 1u)
-#define MUTEX_TAIL_OFFSET  (MUTEX_STATE_OFFSET + 2u)
-#define MUTEX_LOCKED_OFFSET (MUTEX_STATE_OFFSET + 3u)
-#define MUTEX_TYPE_OFFSET   (MUTEX_STATE_OFFSET + 4u)
-#define MUTEX_READY_OFFSET  (MUTEX_STATE_OFFSET + 5u)
-#define COND_HEAD_OFFSET 0u
-#define COND_TAIL_OFFSET 1u
-#define COND_READY_OFFSET 2u
-
-/** @brief Copies object representations without creating incompatible lvalues. */
-static inline void sync_storage_copy(void *dst, const void *src, size_t size)
-{
-    unsigned char *out = (unsigned char *)dst;
-    const unsigned char *in = (const unsigned char *)src;
-    for (size_t i = 0; i < size; ++i) {
-        out[i] = in[i];
-    }
-}
-
-/** @brief Reads one byte from opaque storage. */
-static inline uint8_t sync_storage_get(const unsigned char *storage, size_t offset)
-{
-    uint8_t value;
-    sync_storage_copy(&value, storage + offset, sizeof(value));
-    return value;
-}
-
-/** @brief Writes one byte into opaque storage. */
-static inline void sync_storage_set(unsigned char *storage, size_t offset, uint8_t value)
-{
-    sync_storage_copy(storage + offset, &value, sizeof(value));
-}
-
-/** @brief Reads the initialized marker for a mutex. */
-static inline int mutex_is_initialized(const mutex_t *m)
-{
-    return sync_storage_get(m->storage, MUTEX_READY_OFFSET) == 1u;
-}
-
-/** @brief Reads a mutex field from its opaque byte representation. */
-static inline uint8_t mutex_field(const mutex_t *m, size_t offset)
-{
-    return sync_storage_get(m->storage, offset);
-}
-
-/** @brief Writes a mutex field into its opaque byte representation. */
-static inline void mutex_field_set(mutex_t *m, size_t offset, uint8_t value)
-{
-    sync_storage_set(m->storage, offset, value);
-}
-
-/** @brief Reads one condition-variable field from opaque storage. */
-static inline uint8_t cond_field(const cond_t *c, size_t offset)
-{
-    return sync_storage_get(c->storage, offset);
-}
-
-/** @brief Writes one condition-variable field into opaque storage. */
-static inline void cond_field_set(cond_t *c, size_t offset, uint8_t value)
-{
-    sync_storage_set(c->storage, offset, value);
-}
-
+/**
+ * @brief Native kernel mutex with optional nested priority inheritance.
+ *
+ * All-bits-zero (`MUTEX_INITIALIZER` / `.bss`) is a valid unlocked state.
+ */
+typedef struct mutex {
+    uint8_t owner;  /**< Owning task slot index (`TASK_NONE` when unlocked). */
+    uint8_t head;   /**< Wait queue head slot index (`TASK_NONE` when empty). */
+    uint8_t tail;   /**< Wait queue tail slot index (`TASK_NONE` when empty). */
+    uint8_t locked; /**< Non-zero when locked, `0` when unlocked. */
 #if MUTEX_PRIORITY_INHERIT
-/** @brief Reads the typed linked-mutex pointer representation. */
-static inline mutex_t *mutex_next_held(const mutex_t *m)
-{
-    mutex_t *next;
-    sync_storage_copy(&next, m->storage, sizeof(next));
-    return next;
-}
-
-/** @brief Writes a typed linked-mutex pointer representation. */
-static inline void mutex_next_held_set(mutex_t *m, mutex_t *next)
-{
-    sync_storage_copy(m->storage, &next, sizeof(next));
-}
+    struct mutex *next_held; /**< Intrusive list link on owner's `held_mutexes`. */
 #endif
+} mutex_t;
 
-/** @brief Static zero initializer; the first operation performs typed initialization. */
-#define MUTEX_INITIALIZER { { 0u } }
+/**
+ * @brief Native kernel condition variable wait queue (`2` bytes).
+ *
+ * All-bits-zero (`COND_INITIALIZER` / `.bss`) is a valid initialized state.
+ */
+typedef struct cond {
+    uint8_t head; /**< Wait queue head slot index (`TASK_NONE` when empty). */
+    uint8_t tail; /**< Wait queue tail slot index (`TASK_NONE` when empty). */
+} cond_t;
+
+#ifdef __cplusplus
+/** @brief Static zero initializer for `mutex_t`. */
+#define MUTEX_INITIALIZER {}
+#else
+/** @brief Static zero initializer for `mutex_t`. */
+#define MUTEX_INITIALIZER { 0 }
+#endif
 
 /** @brief Defines and initializes a static `mutex_t` variable named @p name. */
 #define MUTEX_DEFINE(name) mutex_t name = MUTEX_INITIALIZER
@@ -162,8 +103,13 @@ int mutex_trylock(mutex_t *m);
 int mutex_unlock(mutex_t *m);
 
 #if ENABLE_CONDVAR
-/** @brief Static zero initializer; the first operation initializes queue state. */
-#define COND_INITIALIZER { { 0u } }
+#ifdef __cplusplus
+/** @brief Static zero initializer for `cond_t`. */
+#define COND_INITIALIZER {}
+#else
+/** @brief Static zero initializer for `cond_t`. */
+#define COND_INITIALIZER { 0 }
+#endif
 
 /** @brief Defines and initializes a static `cond_t` variable named @p name. */
 #define COND_DEFINE(name) cond_t name = COND_INITIALIZER
