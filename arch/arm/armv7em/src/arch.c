@@ -72,12 +72,12 @@ _Noreturn void arch_stop_scheduler(void)
     }
 }
 
-uint64_t arch_counter_read(void)
+tick_t arch_counter_read(void)
 {
     return board_counter_read();
 }
 
-void arch_deadline_set(uint64_t abs_tick)
+void arch_deadline_set(tick_t abs_tick)
 {
     board_deadline_set(abs_tick);
 }

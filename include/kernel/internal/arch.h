@@ -7,6 +7,7 @@
 #define ARCH_H
 
 #include <kernel/config.h>
+#include <kernel/time.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -86,12 +87,12 @@ static inline uint64_t arch_counter_hz(void)
 }
 
 /**
- * @brief Reads the monotonic 64-bit counter in ticks since arch_init().
+ * @brief Reads the monotonic counter in ticks since arch_init().
  *
- * @return Monotonic counter value in `COUNTER_HZ` units.
+ * @return Monotonic counter value in `COUNTER_HZ` units (`COUNTER_BITS`-wide).
  * @note Safe to call from both task and ISR contexts.
  */
-uint64_t arch_counter_read(void);
+tick_t arch_counter_read(void);
 
 /**
  * @brief Arms a one-shot timer interrupt for absolute counter timestamp @p abs_tick.
@@ -102,7 +103,7 @@ uint64_t arch_counter_read(void);
  * @param[in] abs_tick Absolute target timestamp in `COUNTER_HZ` ticks.
  * @pre Caller holds arch_irq_lock().
  */
-void arch_deadline_set(uint64_t abs_tick);
+void arch_deadline_set(tick_t abs_tick);
 
 /**
  * @brief Disarms any pending one-shot deadline interrupt.
@@ -187,18 +188,18 @@ void arch_mpu_set_stack_guard(const void *stack_base);
 void board_timer_init(void);
 
 /**
- * @brief Board-provided 64-bit monotonic counter read called by ARM arch_counter_read().
+ * @brief Board-provided monotonic counter read called by ARM arch_counter_read().
  *
  * @return Elapsed hardware ticks in `COUNTER_HZ` units.
  */
-uint64_t board_counter_read(void);
+tick_t board_counter_read(void);
 
 /**
  * @brief Board-provided one-shot compare programmer called by ARM arch_deadline_set().
  *
  * @param[in] abs_tick Target counter tick at which to trigger sched_timer_isr().
  */
-void board_deadline_set(uint64_t abs_tick);
+void board_deadline_set(tick_t abs_tick);
 
 /**
  * @brief Board-provided one-shot compare disable called by ARM arch_deadline_disable().

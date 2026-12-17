@@ -36,10 +36,10 @@ static ucontext_t      boot_context;
 static struct timespec boot_time;
 static uint32_t        irq_depth;
 
-static uint64_t        host_deadline_target;
+static tick_t          host_deadline_target;
 static uint8_t         host_deadline_is_armed;
 static uint8_t         host_fake_clock_on;
-static uint64_t        host_fake_now;
+static tick_t          host_fake_now;
 static uint8_t         host_pending_irq;
 static void          (*host_idle_step_cb)(void);
 
@@ -61,24 +61,24 @@ static void host_task_trampoline(uint32_t hi, uint32_t lo)
 
 void arch_host_fake_clock_enable(int enable)
 {
-    host_fake_clock_on    = enable ? 1u : 0u;
-    host_fake_now         = 0ULL;
+    host_fake_clock_on     = enable ? 1u : 0u;
+    host_fake_now          = (tick_t)0;
     host_deadline_is_armed = 0u;
-    host_pending_irq      = 0u;
-    host_idle_step_cb     = NULL;
+    host_pending_irq       = 0u;
+    host_idle_step_cb      = NULL;
 }
 
-void arch_host_fake_clock_set(uint64_t ticks)
+void arch_host_fake_clock_set(tick_t ticks)
 {
     host_fake_now = ticks;
 }
 
-void arch_host_fake_clock_advance(uint64_t delta)
+void arch_host_fake_clock_advance(tick_t delta)
 {
-    host_fake_now += delta;
+    host_fake_now = (tick_t)(host_fake_now + delta);
 }
 
-int arch_host_deadline_armed(uint64_t *out)
+int arch_host_deadline_armed(tick_t *out)
 {
     if (out && host_deadline_is_armed) {
         *out = host_deadline_target;
@@ -100,7 +100,7 @@ void arch_init(void)
 {
     irq_depth              = 0u;
     host_deadline_is_armed = 0u;
-    host_deadline_target   = 0ULL;
+    host_deadline_target   = (tick_t)0;
     host_pending_irq       = 0u;
     host_read_monotonic(&boot_time);
 }
@@ -172,7 +172,7 @@ void arch_irq_unlock(uint32_t key)
     irq_depth = key;
 }
 
-uint64_t arch_counter_read(void)
+tick_t arch_counter_read(void)
 {
     if (host_fake_clock_on) {
         return host_fake_now;
@@ -182,20 +182,20 @@ uint64_t arch_counter_read(void)
     int64_t sec  = (int64_t)now.tv_sec - (int64_t)boot_time.tv_sec;
     int64_t nsec = (int64_t)now.tv_nsec - (int64_t)boot_time.tv_nsec;
     if (sec < 0) {
-        return 0ULL;
+        return (tick_t)0;
     }
     int64_t total_ns = sec * 1000000000LL + nsec;
     if (total_ns <= 0) {
-        return 0ULL;
+        return (tick_t)0;
     }
-#if COUNTER_HZ == 1000000ULL
-    return (uint64_t)total_ns / 1000ULL;
+#if TICKS_PER_US == 1ULL
+    return (tick_t)((uint64_t)total_ns / 1000ULL);
 #else
-    return ((uint64_t)total_ns * COUNTER_HZ) / 1000000000ULL;
+    return (tick_t)(((uint64_t)total_ns * TICKS_PER_US) / 1000ULL);
 #endif
 }
 
-void arch_deadline_set(uint64_t abs_tick)
+void arch_deadline_set(tick_t abs_tick)
 {
     host_deadline_target   = abs_tick;
     host_deadline_is_armed = 1u;
@@ -204,7 +204,7 @@ void arch_deadline_set(uint64_t abs_tick)
 void arch_deadline_disable(void)
 {
     host_deadline_is_armed = 0u;
-    host_deadline_target   = 0ULL;
+    host_deadline_target   = (tick_t)0;
 }
 
 int arch_deadline_pending(void)
@@ -213,7 +213,8 @@ int arch_deadline_pending(void)
         host_pending_irq = 0u;
         return 1;
     }
-    if (host_deadline_is_armed && arch_counter_read() >= host_deadline_target) {
+    if (host_deadline_is_armed &&
+        (stick_t)(arch_counter_read() - host_deadline_target) >= 0) {
         return 1;
     }
     return 0;
@@ -227,7 +228,8 @@ void arch_idle_wait(void)
     if (host_fake_clock_on) {
         if (host_idle_step_cb) {
             host_idle_step_cb();
-        } else if (host_deadline_is_armed && host_fake_now < host_deadline_target) {
+        } else if (host_deadline_is_armed &&
+                   (stick_t)(host_fake_now - host_deadline_target) < 0) {
             host_fake_now = host_deadline_target;
         }
         host_deadline_is_armed = 0u;
@@ -236,16 +238,17 @@ void arch_idle_wait(void)
     }
 
     uint64_t wait_ticks = 1000ULL; /* 1 ms fallback when no deadline armed */
-    uint64_t now        = arch_counter_read();
+    tick_t   now        = arch_counter_read();
     if (host_deadline_is_armed) {
-        wait_ticks = (host_deadline_target > now) ? (host_deadline_target - now) : 0ULL;
+        stick_t diff = (stick_t)(host_deadline_target - now);
+        wait_ticks   = (diff > 0) ? (uint64_t)diff : 0ULL;
     }
     if (wait_ticks > 0ULL) {
         struct timespec req;
-#if COUNTER_HZ == 1000000ULL
+#if TICKS_PER_US == 1ULL
         uint64_t        ns_total = wait_ticks * 1000ULL;
 #else
-        uint64_t        ns_total = (wait_ticks * 1000000000ULL) / COUNTER_HZ;
+        uint64_t        ns_total = (wait_ticks * 1000ULL) / TICKS_PER_US;
 #endif
         if (ns_total == 0ULL) {
             ns_total = 1000ULL;

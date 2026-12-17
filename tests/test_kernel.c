@@ -259,18 +259,18 @@ TASK_DEFINE(dl_t1, DEFAULT_STACK_SIZE);
 TASK_DEFINE(dl_t2, DEFAULT_STACK_SIZE);
 TASK_DEFINE(dl_t3, DEFAULT_STACK_SIZE);
 
-static int      dl_log[8];
-static int      dl_log_idx;
-static uint64_t armed_seen_1;
-static uint64_t armed_seen_2;
-static int      armed_idle_none;
-static int      solo_armed_checked;
-static int      solo_armed_result;
+static int    dl_log[8];
+static int    dl_log_idx;
+static tick_t armed_seen_1;
+static tick_t armed_seen_2;
+static int    armed_idle_none;
+static int    solo_armed_checked;
+static int    solo_armed_result;
 
 static void *dl_worker_50(void *arg)
 {
     int id = *(int *)arg;
-    task_sleep_ticks(50ULL);
+    task_sleep_ticks((tick_t)50u);
     dl_log[dl_log_idx++] = id;
     return NULL;
 }
@@ -278,7 +278,7 @@ static void *dl_worker_50(void *arg)
 static void *dl_worker_10(void *arg)
 {
     int id = *(int *)arg;
-    task_sleep_ticks(10ULL);
+    task_sleep_ticks((tick_t)10u);
     dl_log[dl_log_idx++] = id;
     return NULL;
 }
@@ -286,19 +286,19 @@ static void *dl_worker_10(void *arg)
 static void *solo_rr_worker(void *arg)
 {
     (void)arg;
-    uint64_t dl          = 0ULL;
-    solo_armed_result    = arch_host_deadline_armed(&dl);
-    solo_armed_checked   = 1;
+    tick_t dl          = (tick_t)0;
+    solo_armed_result  = arch_host_deadline_armed(&dl);
+    solo_armed_checked = 1;
     return NULL;
 }
 
 static void fake_idle_step_check(void)
 {
-    uint64_t dl = 0ULL;
+    tick_t dl = (tick_t)0;
     if (arch_host_deadline_armed(&dl)) {
-        if (armed_seen_1 == 0ULL) {
+        if (armed_seen_1 == (tick_t)0) {
             armed_seen_1 = dl;
-        } else if (armed_seen_2 == 0ULL) {
+        } else if (armed_seen_2 == (tick_t)0) {
             armed_seen_2 = dl;
         }
         arch_host_fake_clock_set(dl);
@@ -312,10 +312,10 @@ static void test_tickless_fake_clock_suite(void)
     /* 1. Earliest deadline ordering, earlier insertion, equal deadlines, simultaneous wakeups */
     arch_host_fake_clock_enable(1);
     sched_init();
-    arch_host_fake_clock_set(1000ULL);
+    arch_host_fake_clock_set((tick_t)1000u);
     dl_log_idx   = 0;
-    armed_seen_1 = 0ULL;
-    armed_seen_2 = 0ULL;
+    armed_seen_1 = (tick_t)0;
+    armed_seen_2 = (tick_t)0;
     arch_host_set_idle_step_cb(fake_idle_step_check);
 
     static int id1 = 1, id2 = 2, id3 = 3;
@@ -326,8 +326,8 @@ static void test_tickless_fake_clock_suite(void)
     ASSERT_TRUE(task_create_static(&dl_t3_tcb, dl_t3_stack, sizeof(dl_t3_stack), 7u, 1u, dl_worker_50, &id3, &t3) == EOK);
     sched_start();
 
-    ASSERT_TRUE(armed_seen_1 == 1010ULL);
-    ASSERT_TRUE(armed_seen_2 == 1050ULL);
+    ASSERT_TRUE(armed_seen_1 == (tick_t)1010u);
+    ASSERT_TRUE(armed_seen_2 == (tick_t)1050u);
     ASSERT_TRUE(dl_log_idx == 3);
     ASSERT_TRUE(dl_log[0] == 2);
     ASSERT_TRUE(dl_log[1] == 1 && dl_log[2] == 3);
@@ -335,12 +335,12 @@ static void test_tickless_fake_clock_suite(void)
     /* 2. Already-passed compare / late ISR + pending IRQ during idle */
     arch_host_fake_clock_enable(1);
     sched_init();
-    arch_host_fake_clock_set(500ULL);
+    arch_host_fake_clock_set((tick_t)500u);
     dl_log_idx = 0;
     ASSERT_TRUE(task_create_static(&dl_t1_tcb, dl_t1_stack, sizeof(dl_t1_stack), 5u, 1u, dl_worker_10, &id1, &t1) == EOK);
     /* Advance clock way past 510 before idle sleeps; simulate late ISR firing! */
     arch_host_set_idle_step_cb(NULL);
-    arch_host_fake_clock_set(2000ULL);
+    arch_host_fake_clock_set((tick_t)2000u);
     arch_host_set_pending_irq(1);
     sched_start();
     ASSERT_TRUE(dl_log_idx == 1 && dl_log[0] == 1);
@@ -348,7 +348,7 @@ static void test_tickless_fake_clock_suite(void)
     /* 3. Round-robin deadline armed ONLY when equal-priority peers exist; solo task + idle disarms timer */
     arch_host_fake_clock_enable(1);
     sched_init();
-    arch_host_fake_clock_set(100ULL);
+    arch_host_fake_clock_set((tick_t)100u);
     solo_armed_checked = 0;
     solo_armed_result  = -1;
     armed_idle_none    = 0;
@@ -359,13 +359,38 @@ static void test_tickless_fake_clock_suite(void)
     ASSERT_TRUE(armed_idle_none >= 0);
 
     /* 4. Overflow bounds check on time_us_to_ticks & task_sleep_ticks */
-    uint64_t ticks_out = 0ULL;
-    ASSERT_TRUE(time_us_to_ticks(0ULL, &ticks_out) == EOK && ticks_out == 0ULL);
-    ASSERT_TRUE(time_us_to_ticks(1ULL, &ticks_out) == EOK && ticks_out >= 1ULL);
+    tick_t ticks_out = (tick_t)0;
+    ASSERT_TRUE(time_us_to_ticks(0ULL, &ticks_out) == EOK && ticks_out == (tick_t)0);
+    ASSERT_TRUE(time_us_to_ticks(1ULL, &ticks_out) == EOK && ticks_out >= (tick_t)1);
     ASSERT_TRUE(time_us_to_ticks(UINT64_MAX, NULL) == -EINVAL);
-    if (COUNTER_HZ > 1000000ULL) {
-        ASSERT_TRUE(time_us_to_ticks(UINT64_MAX, &ticks_out) == -EOVERFLOW);
-    }
+    ASSERT_TRUE(time_us_to_ticks(UINT64_MAX, &ticks_out) == -EOVERFLOW);
+    ASSERT_TRUE(task_sleep_ticks((tick_t)(TICK_MAX_DELAY + (tick_t)1)) == -EOVERFLOW);
+
+    /* 5. Counter wrap-around tests across ~2^N boundary (straddling wrap + late IRQ after wrap) */
+    arch_host_fake_clock_enable(1);
+    sched_init();
+    const tick_t near_wrap = (tick_t)(~((tick_t)15u)); /* 0xFFFFFFF0 on 32-bit */
+    arch_host_fake_clock_set(near_wrap);
+    dl_log_idx   = 0;
+    armed_seen_1 = (tick_t)0;
+    armed_seen_2 = (tick_t)0;
+    arch_host_set_idle_step_cb(NULL);
+    ASSERT_TRUE(task_create_static(&dl_t1_tcb, dl_t1_stack, sizeof(dl_t1_stack), 5u, 1u, dl_worker_50, &id1, &t1) == EOK);
+    ASSERT_TRUE(task_create_static(&dl_t2_tcb, dl_t2_stack, sizeof(dl_t2_stack), 6u, 1u, dl_worker_10, &id2, &t2) == EOK);
+    sched_start();
+    ASSERT_TRUE(dl_log_idx == 2 && dl_log[0] == 2 && dl_log[1] == 1);
+    ASSERT_TRUE(time_elapsed_us(near_wrap) == 50ULL / TICKS_PER_US);
+
+    /* Late IRQ within horizon after counter wrapped past 0 */
+    arch_host_fake_clock_enable(1);
+    sched_init();
+    arch_host_fake_clock_set((tick_t)(~((tick_t)5u)));
+    dl_log_idx = 0;
+    ASSERT_TRUE(task_create_static(&dl_t2_tcb, dl_t2_stack, sizeof(dl_t2_stack), 6u, 1u, dl_worker_10, &id2, &t2) == EOK);
+    arch_host_fake_clock_set((tick_t)100u);
+    arch_host_set_pending_irq(1);
+    sched_start();
+    ASSERT_TRUE(dl_log_idx == 1 && dl_log[0] == 2);
 
     arch_host_fake_clock_enable(0);
 }
@@ -385,7 +410,7 @@ static void *rr_peer_worker(void *arg)
         rr_turn_hits[idx]++;
         if (idx == 0 && rr_turn_hits[0] >= 3 && rr_turn_hits[1] == 0) {
             /* Advance fake clock past RR slice and trigger timer ISR. */
-            uint64_t dl = 0ULL;
+            tick_t dl = (tick_t)0;
             if (arch_host_deadline_armed(&dl)) {
                 arch_host_fake_clock_set(dl);
                 sched_timer_isr();
@@ -570,9 +595,10 @@ static void *audit_fake_sleep_worker(void *arg)
     ASSERT_TRUE(mutex_destroy(&zero_mtx) == EOK);
     ASSERT_TRUE(sched_current()->priority == sched_current()->base_priority);
 
-    ASSERT_TRUE(task_sleep_ticks(15ULL) == EOK);
-    ASSERT_TRUE(time_now_ticks() >= 15ULL);
-    ASSERT_TRUE(time_now_us() >= 15ULL);
+    tick_t t0 = time_now();
+    ASSERT_TRUE(task_sleep_ticks((tick_t)15u) == EOK);
+    ASSERT_TRUE(time_now() >= (tick_t)15u);
+    ASSERT_TRUE(time_elapsed_us(t0) >= 15ULL);
     return NULL;
 }
 
@@ -603,9 +629,9 @@ static void test_audit_invariants(void)
     ASSERT_TRUE(cond_broadcast(NULL) == -EINVAL);
     ASSERT_TRUE(time_us_to_ticks(100ULL, NULL) == -EINVAL);
 
-    uint64_t ticks = 0ULL;
+    tick_t ticks = (tick_t)0;
     ASSERT_TRUE(time_us_to_ticks(123456ULL, &ticks) == EOK);
-    ASSERT_TRUE(ticks == 123456ULL);
+    ASSERT_TRUE(ticks == (tick_t)123456u);
 
     arch_host_fake_clock_enable(1);
     sched_init();

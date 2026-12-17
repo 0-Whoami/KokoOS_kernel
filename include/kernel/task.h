@@ -8,6 +8,7 @@
 
 #include <kernel/config.h>
 #include <kernel/status.h>
+#include <kernel/time.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -45,7 +46,7 @@ typedef struct task {
 #if ENABLE_STACK_GUARD || HAS_MPU
     void         *stack_base;    /**< Lowest address of the task stack buffer. */
 #endif
-    uint64_t      deadline;      /**< Absolute wake deadline in `COUNTER_HZ` ticks (`TASK_SLEEPING`). */
+    tick_t        deadline;      /**< Absolute wake deadline in `COUNTER_HZ` ticks (`TASK_SLEEPING`). */
 #if ENABLE_TASK_JOIN
     void         *exit_value;    /**< Exit value stored when `TASK_DEAD` for task_join(). */
 #endif

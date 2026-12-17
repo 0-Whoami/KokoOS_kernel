@@ -35,7 +35,9 @@ static inline task_t *sched_current(void)
 task_t *sched_task(uint8_t id);
 
 void sched_wait_enqueue(uint8_t *head, uint8_t *tail, uint32_t irq_key);
-int  sched_wait_enqueue_until(uint8_t *head, uint8_t *tail, uint64_t abs_deadline, uint32_t irq_key);
+int  sched_wait_enqueue_until_now(uint8_t *head, uint8_t *tail, tick_t now,
+                                  tick_t abs_deadline, uint32_t irq_key);
+int  sched_wait_enqueue_until(uint8_t *head, uint8_t *tail, tick_t abs_deadline, uint32_t irq_key);
 int  sched_wait_wake_one_nosched(uint8_t *head, uint8_t *tail);
 int  sched_wait_wake_one(uint8_t *head, uint8_t *tail);
 int  sched_wait_wake_all(uint8_t *head, uint8_t *tail);

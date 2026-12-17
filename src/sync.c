@@ -214,25 +214,22 @@ int cond_wait_timeout_us(cond_t *c, mutex_t *m, uint64_t timeout_us)
     if (!c || !m) {
         return -EINVAL;
     }
-    uint64_t ticks = 0ULL;
-    int      trc   = time_us_to_ticks(timeout_us, &ticks);
+    tick_t ticks = (tick_t)0;
+    int    trc   = time_us_to_ticks(timeout_us, &ticks);
     if (trc != EOK) {
         return trc;
     }
 
     uint32_t key = arch_irq_lock();
-    uint64_t now = arch_counter_read();
-    if (ticks > UINT64_MAX - now) {
-        arch_irq_unlock(key);
-        return -EOVERFLOW;
-    }
-    int rc = mutex_release_locked(m, sched_current(), 0);
+    tick_t   now = arch_counter_read();
+    int      rc  = mutex_release_locked(m, sched_current(), 0);
     if (rc != EOK) {
         arch_irq_unlock(key);
         return rc;
     }
 
-    int wrc = sched_wait_enqueue_until(&c->head, &c->tail, now + ticks, key);
+    int wrc = sched_wait_enqueue_until_now(&c->head, &c->tail, now,
+                                           (tick_t)(now + ticks), key);
     (void)mutex_lock(m);
     return wrc;
 }

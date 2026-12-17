@@ -35,8 +35,8 @@ void    sched_task_init_and_schedule(task_t *tcb, uint8_t slot_id,
                                      void *(*entry)(void *), void *arg,
                                      task_id_t *out_id);
 void    sched_reschedule_locked(void);
-void    sched_deadline_sync_locked(uint64_t now);
-void    sched_rearm_deadline_locked(uint64_t now);
+void    sched_deadline_sync_locked(tick_t now);
+void    sched_rearm_deadline_locked(tick_t now);
 void    sched_rotate_rr_locked(void);
 
 #if ENABLE_DYN_TASK
