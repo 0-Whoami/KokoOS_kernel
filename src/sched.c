@@ -3,9 +3,9 @@
  * @brief Core priority-preemptive tickless deadline scheduler and task storage.
  */
 
-#include "sched_internal.h"
+#include "sched_priv.h"
+#include <kernel/arch.h>
 #include <kernel/critical.h>
-#include <kernel/internal/arch.h>
 #include <kernel/waitq.h>
 
 _Static_assert(offsetof(task_t, stack_ptr) == 0,
@@ -316,7 +316,7 @@ static void reschedule_with_now_locked(uint8_t have_now, tick_t now)
         return;
     }
 
-    uint32_t prio = arch_count_trailing_zeros32(sched_ready_mask);
+    uint32_t prio = sched_ctz32(sched_ready_mask);
     if (prev->state == TASK_RUNNING) {
         if (prio
 #if RR_SLICE_US > 0
@@ -558,7 +558,7 @@ void sched_start(void)
 #endif
     task_t *first = &sched_idle_task;
     if (sched_ready_mask != 0u) {
-        uint32_t prio = arch_count_trailing_zeros32(sched_ready_mask);
+        uint32_t prio = sched_ctz32(sched_ready_mask);
         first         = sched_tcb(sched_ready_head[prio]);
         sched_ready_dequeue(first);
     }
@@ -905,7 +905,7 @@ void sched_timer_isr(void)
         task_t *cur = sched_ctx.current;
         if (cur && cur != &sched_idle_task && cur->state == TASK_RUNNING &&
             sched_ready_mask != 0u &&
-            arch_count_trailing_zeros32(sched_ready_mask) >= cur->priority &&
+            sched_ctz32(sched_ready_mask) >= cur->priority &&
             sched_ready_head[cur->priority] != TASK_NONE) {
             sched_rotate_rr_locked();
             rearm_deadline_locked(1u, now);
@@ -919,7 +919,7 @@ void sched_timer_isr(void)
     arch_irq_unlock(key);
 }
 
-uint32_t *arch_prepare_next_task(uint32_t *current_sp)
+uint32_t *sched_prepare_next_task(uint32_t *current_sp)
 {
     task_t *prev = sched_ctx.current;
     if (prev) {

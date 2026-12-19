@@ -1,10 +1,10 @@
 /**
- * @file kernel/tests/hooks.h
+ * @file kernel/arch/host/include/arch_hooks.h
  * @brief Deterministic host fake-clock and idle-injection hooks for kernel unit tests.
  */
 
-#ifndef HOST_TEST_HOOKS_H
-#define HOST_TEST_HOOKS_H
+#ifndef ARCH_HOST_HOOKS_H
+#define ARCH_HOST_HOOKS_H
 
 #include <kernel/time.h>
 #include <stdint.h>
@@ -27,4 +27,4 @@ void arch_host_set_pending_irq(int pending);
 /** @brief Registers a callback executed inside `arch_idle_wait()` in fake-clock mode. */
 void arch_host_set_idle_step_cb(void (*cb)(void));
 
-#endif /* HOST_TEST_HOOKS_H */
+#endif /* ARCH_HOST_HOOKS_H */

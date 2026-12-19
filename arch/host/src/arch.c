@@ -8,9 +8,9 @@
 #define _GNU_SOURCE
 #endif
 
-#include <kernel/internal/arch.h>
-#include <kernel/internal/debug.h>
-#include "../../../tests/hooks.h"
+#include <arch_hooks.h>
+#include <kernel/arch.h>
+#include <kernel/debug.h>
 
 #include <stdint.h>
 #include <sys/syscall.h>
@@ -319,11 +319,6 @@ void arch_idle_wait(void)
     }
     host_deadline_is_armed = 0u;
     irq_depth              = saved_depth;
-}
-
-__attribute__((weak)) uint32_t *arch_prepare_next_task(uint32_t *current_sp)
-{
-    return current_sp;
 }
 
 #if ENABLE_STACK_GUARD

@@ -9,6 +9,9 @@
 #include <kernel/config.h>
 #include <stdint.h>
 
+/** @brief Signals `<kernel/arch.h>` that ARMv7E-M defines fast-path HAL calls inline. */
+#define ARCH_HAS_INLINE_FASTPATH 1
+
 /** @brief System Control Block Interrupt Control and State Register. */
 #define SCB_ICSR (*(volatile uint32_t *)0xE000ED04u)
 /** @brief Bit 28 in SCB_ICSR used to pend the PendSV exception. */

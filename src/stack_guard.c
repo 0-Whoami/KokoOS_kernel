@@ -3,8 +3,8 @@
  * @brief Optional stack-overflow canary fault dispatch (`ENABLE_STACK_GUARD`).
  */
 
-#include "sched_internal.h"
-#include <kernel/internal/arch.h>
+#include "sched_priv.h"
+#include <kernel/arch.h>
 
 #if ENABLE_STACK_GUARD
 

@@ -19,33 +19,35 @@ It builds standalone via `kernel/Makefile` (`make -C kernel test`, `make -C kern
 |---|---|
 | `kernel/module.mk` | Component manifest listing `KERNEL_CORE_SRCS`, optional module sources, arch sources, and `KERNEL_KEYS` |
 | `kernel/Makefile` | Standalone host unit-test/benchmark and cross-arch archive build (`tests/tcbs.ld`) |
+| `kernel/include/kernel/arch.h` | CPU-portable architecture port contract (implemented by `kernel/arch/*`) |
+| `kernel/include/kernel/board.h` | Kernel-called board hardware timer contract (implemented by `boards/*`) |
 | `kernel/include/kernel/config.h` | Wrapper including generated `<config.h>` and `<kernel/config_check.h>` |
 | `kernel/include/kernel/config_check.h` | Compile-time `_Static_assert` validation for all `CONFIG_KEYS` |
 | `kernel/include/kernel/critical.h` | Public `critical_enter()` / `critical_exit()` interrupt-masking API |
+| `kernel/include/kernel/debug.h` | Debug-only `KERNEL_ASSERT()` invariant macro |
 | `kernel/include/kernel/event.h` | Kernel blocking 32-bit `event_t` API (`event_set`, `event_wait_any`, `event_wait_all`) |
+| `kernel/include/kernel/sched.h` | Consolidated `sched_ctx`, idle/overflow hooks, `sched_prepare_next_task()`, and `sched_wait_*` APIs |
 | `kernel/include/kernel/status.h` | Standard POSIX-aligned `EOK` (`0`) and `-Exxx` error codes (`#ifndef`-guarded) |
 | `kernel/include/kernel/sync.h` | Native `mutex_t` (with nested PI) and 2-byte `cond_t` API (`ENABLE_SYNC`, `MUTEX_PRIORITY_INHERIT`, `ENABLE_CONDVAR`) |
 | `kernel/include/kernel/task.h` | `TASK_DEFINE`, `TASK_STACK_DEFINE`, `task_create_static`, `task_create`, `task_exit`, `task_join`, `task_detach` |
 | `kernel/include/kernel/task_layout.h` | Packed `task_t` layout, `task_state_t`, `TASK_NONE` |
-| `kernel/include/kernel/time.h` | `tick_t`, `time_now()`, `time_elapsed_us()`, compile-time checked `task_sleep_us/ms`, `task_sleep_ticks`, `task_sleep_until` |
+| `kernel/include/kernel/time.h` | `tick_t`, `time_counter_hz()`, `time_now()`, `time_elapsed_us()`, checked `task_sleep_us/ms`, `task_sleep_ticks`, `task_sleep_until` |
 | `kernel/include/kernel/waitq.h` | 2-byte `waitq_t`, `waitq_wait_locked`, `waitq_wake_one`, `waitq_wake_all` |
-| `kernel/include/kernel/internal/arch.h` | Internal CPU HAL & board-timer contract |
-| `kernel/include/kernel/internal/debug.h` | Debug-only `KERNEL_ASSERT()` invariant macro |
-| `kernel/include/kernel/internal/sched.h` | Consolidated `sched_ctx`, idle/overflow hooks, and internal `sched_wait_*` APIs |
 | `kernel/src/sched.c` | Core tickless priority scheduler, wait queues, deadline queue, `sched_idle_task` (`.bss.tcbs.0`) |
-| `kernel/src/sched_internal.h` | Internal scheduler declarations shared across `kernel/src/*.c` |
+| `kernel/src/sched_priv.h` | Private scheduler declarations and `sched_ctz32()` shared across `kernel/src/*.c` |
 | `kernel/src/event.c` | Kernel blocking `event_t` implementation |
 | `kernel/src/sync.c` | Optional `mutex_t` (with nested PI chain scan) and `cond_t` (`KERNEL_MODULES=sync`) |
 | `kernel/src/dyn_task.c` | Optional zero-init `dyn_used_mask` and `.bss.tcbs.2` `dyn_tcbs[]` pool (`KERNEL_MODULES=dyn_task`) |
 | `kernel/src/task_join.c` | Optional `task_join()` and `task_detach()` (`KERNEL_MODULES=join`) |
 | `kernel/src/task_errno.c` | Optional per-task `task_errno_ptr()` (`KERNEL_MODULES=task_errno`) |
 | `kernel/src/stack_guard.c` | Optional stack overflow canary notification (`KERNEL_MODULES=stack_guard`) |
+| `kernel/arch/host/include/arch_inline.h` | Host port inline fast-path hook (empty; out-of-line in `arch.c`) |
+| `kernel/arch/host/include/arch_hooks.h` | Deterministic fake-clock hooks for `kernel/tests/test_kernel.c` |
 | `kernel/arch/host/src/arch.c` | Host fiber, `CLOCK_MONOTONIC`, and fake-clock HAL (`TARGET=host`) |
 | `kernel/arch/host/src/context_x86_64.S` | Fast SysV AMD64 callee-save fiber context switch (`x86_64` host, with `ucontext_t` portable fallback) |
 | `kernel/arch/arm/armv7em/src/arch.c` | ARMv7E-M HAL: `BASEPRI` lock, atomic `WFI`, FPU, MPU stack guard |
 | `kernel/arch/arm/armv7em/src/context.S` | ARMv7E-M `arch_start_first_task` and single-base `sched_ctx` `PendSV_Handler` |
-| `kernel/arch/arm/armv7em/include/arch_inline.h` | Inline `arch_irq_lock()`, `arch_irq_unlock()`, `arch_yield()`, CTZ helpers |
-| `kernel/tests/hooks.h` | Deterministic fake-clock hooks for `kernel/tests/test_kernel.c` |
+| `kernel/arch/arm/armv7em/include/arch_inline.h` | Inline `arch_irq_lock()`, `arch_irq_unlock()`, `arch_yield()`, `arch_switch_context()` |
 
 ## `CONFIG_KEYS`
 

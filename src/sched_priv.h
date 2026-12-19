@@ -1,13 +1,13 @@
 /**
- * @file kernel/src/sched_internal.h
- * @brief Internal scheduler helpers shared between kernel/src/ and kernel/modules/.
+ * @file kernel/src/sched_priv.h
+ * @brief Private scheduler declarations shared across `kernel/src/` modules.
  */
 
-#ifndef SCHED_INTERNAL_H
-#define SCHED_INTERNAL_H
+#ifndef SCHED_PRIV_H
+#define SCHED_PRIV_H
 
-#include <kernel/internal/debug.h>
-#include <kernel/internal/sched.h>
+#include <kernel/debug.h>
+#include <kernel/sched.h>
 
 /** @brief Task flag bit indicating resources and slot are reclaimed immediately on exit. */
 #define TASK_FLAG_DETACHED 0x01u
@@ -35,6 +35,18 @@ static inline task_t *sched_tcb(uint8_t id)
 static inline size_t sched_tcb_count(void)
 {
     return (size_t)(__stop_tcbs - __start_tcbs);
+}
+
+/**
+ * @brief Returns the zero-based index of the least-significant set bit in @p mask.
+ *
+ * @param[in] mask Non-zero 32-bit bitmask.
+ * @return Bit index in `[0, 31]` of the lowest set bit.
+ * @pre `mask != 0`.
+ */
+static inline uint32_t sched_ctz32(uint32_t mask)
+{
+    return (uint32_t)__builtin_ctz(mask);
 }
 
 void    sched_free_slot_only(task_t *t);
@@ -68,4 +80,4 @@ void sched_overflow_notify(task_t *task);
 extern int sched_boot_errno;
 #endif
 
-#endif /* SCHED_INTERNAL_H */
+#endif /* SCHED_PRIV_H */

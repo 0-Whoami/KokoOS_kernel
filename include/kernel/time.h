@@ -37,6 +37,16 @@ typedef int64_t stick_t;
 #endif
 
 /**
+ * @brief Returns the configured monotonic hardware/test counter frequency in Hz (`COUNTER_HZ`).
+ *
+ * @return Counter frequency in ticks per second.
+ */
+static inline uint64_t time_counter_hz(void)
+{
+    return (uint64_t)COUNTER_HZ;
+}
+
+/**
  * @brief Returns the current monotonic counter timestamp in `COUNTER_HZ` ticks.
  *
  * @return Monotonic tick count (`COUNTER_BITS`-wide).

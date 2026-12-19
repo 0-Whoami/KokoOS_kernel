@@ -1,6 +1,6 @@
 /**
- * @file kernel/include/kernel/internal/debug.h
- * @brief Debug-only internal invariant assertions (zero-cost in release builds).
+ * @file kernel/include/kernel/debug.h
+ * @brief Debug-only kernel invariant assertions (zero-cost in release builds).
  */
 
 #ifndef KERNEL_DEBUG_H
@@ -10,7 +10,7 @@
 
 #if BUILD_DEBUG
 /**
- * @brief Traps when an internal kernel invariant @p cond fails in debug builds.
+ * @brief Traps when a kernel invariant @p cond fails in debug builds.
  *
  * @param cond Boolean invariant expression (must have no side effects).
  */

@@ -3,8 +3,8 @@
  * @brief Optional dynamic task TCB and default-stack pool (`ENABLE_DYN_TASK`).
  */
 
-#include "sched_internal.h"
-#include <kernel/internal/arch.h>
+#include "sched_priv.h"
+#include <kernel/arch.h>
 
 #if ENABLE_DYN_TASK
 
@@ -37,7 +37,7 @@ static uint8_t alloc_dyn_idx(void)
     if (avail == 0u) {
         return DYN_IDX_NONE;
     }
-    uint8_t idx = (uint8_t)arch_count_trailing_zeros32(avail);
+    uint8_t idx = (uint8_t)sched_ctz32(avail);
     dyn_used_mask |= (1u << idx);
     return idx;
 }

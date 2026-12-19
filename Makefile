@@ -123,7 +123,7 @@ ALL_SRCS          := $(CORE_SRCS) $(SELECTED_MOD_SRCS)
 OBJS              := $(patsubst %,$(OBJ_DIR)/%.o,$(basename $(ALL_SRCS)))
 DEPS              := $(OBJS:.o=.d) $(OBJ_DIR)/tests/test_kernel.d $(OBJ_DIR)/tests/bench_kernel.d
 
-INC_FLAGS := -I$(KERNEL_CONFIG_INC) -Iinclude
+INC_FLAGS := -I$(KERNEL_CONFIG_INC) -Iinclude -Iarch/$(CPU_ARCH)/include
 
 .PHONY: all lib test bench modules-list clean FORCE
 

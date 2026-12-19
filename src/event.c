@@ -3,9 +3,9 @@
  * @brief Kernel-native blocking 32-bit event flag group implementation.
  */
 
+#include <kernel/arch.h>
 #include <kernel/event.h>
-#include <kernel/internal/arch.h>
-#include <kernel/internal/sched.h>
+#include <kernel/sched.h>
 
 void event_set(event_t *ev, uint32_t mask)
 {

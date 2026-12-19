@@ -3,10 +3,10 @@
  * @brief Standalone kernel verification suite: scheduler, tickless deadlines, sync PI, and guards.
  */
 
-#include "hooks.h"
+#include <arch_hooks.h>
+#include <kernel/arch.h>
 #include <kernel/event.h>
-#include <kernel/internal/arch.h>
-#include <kernel/internal/sched.h>
+#include <kernel/sched.h>
 #include <kernel/sync.h>
 
 #include <stdio.h>

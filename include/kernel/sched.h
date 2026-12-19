@@ -1,10 +1,10 @@
 /**
- * @file kernel/include/kernel/internal/sched.h
- * @brief Internal scheduler primitives shared across kernel, OS boot, and board ports.
+ * @file kernel/include/kernel/sched.h
+ * @brief Scheduler lifecycle, boot/board hooks, and wait-queue primitives.
  */
 
-#ifndef KERNEL_INTERNAL_SCHED_H
-#define KERNEL_INTERNAL_SCHED_H
+#ifndef KERNEL_SCHED_H
+#define KERNEL_SCHED_H
 
 #include <kernel/config.h>
 #include <kernel/status.h>
@@ -47,7 +47,8 @@ int  sched_wait_wake_one_nosched(waitq_t *wq);
 int  sched_wait_wake_one(waitq_t *wq);
 int  sched_wait_wake_all(waitq_t *wq);
 
-void sched_set_priority(task_t *task, uint8_t priority);
-void sched_timer_isr(void);
+void      sched_set_priority(task_t *task, uint8_t priority);
+void      sched_timer_isr(void);
+uint32_t *sched_prepare_next_task(uint32_t *current_sp);
 
-#endif /* KERNEL_INTERNAL_SCHED_H */
+#endif /* KERNEL_SCHED_H */

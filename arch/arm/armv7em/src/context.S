@@ -11,7 +11,7 @@
     .global arch_start_first_task
     .global PendSV_Handler
 #if HAS_MPU || ENABLE_STACK_GUARD
-    .extern arch_prepare_next_task
+    .extern sched_prepare_next_task
 #else
     .extern sched_ctx
 #endif
@@ -54,7 +54,7 @@ arch_start_first_task:
  * @pre Triggered at lowest exception priority via `SCB_ICSR.PENDSVSET`; Thread mode uses PSP.
  * @note Masks interrupts up to `KERNEL_IRQ_PRIO` via `BASEPRI` while saving software (and optional
  *       FPU) registers onto PSP. Uses a fast inline TCB pointer swap when `!(HAS_MPU || ENABLE_STACK_GUARD)`,
- *       or calls `arch_prepare_next_task(psp)` when MPU/stack-guard checks are active. Restores
+ *       or calls `sched_prepare_next_task(psp)` when MPU/stack-guard checks are active. Restores
  *       incoming task registers, updates PSP, restores `BASEPRI`, and returns via `bx lr`.
  */
 PendSV_Handler:
@@ -73,7 +73,7 @@ PendSV_Handler:
 #endif
 #if HAS_MPU || ENABLE_STACK_GUARD
     push {r2, lr}
-    bl arch_prepare_next_task
+    bl sched_prepare_next_task
     pop {r2, lr}
 #else
     ldr r1, =sched_ctx
