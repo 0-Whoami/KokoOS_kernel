@@ -1,64 +1,63 @@
-<img style="width:100%" src="./docs/name.svg" alt="Koko">
+# KokoOS Kernel
 
-<p align="center">
-  A small, deterministic <a href="https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#rtos">RTOS</a>
-  <a href="https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#kernel">kernel</a> for
-  resource-constrained devices.<br>
-  Used as the core <a href="https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#submodule">submodule</a>
-  in <a href="https://github.com/0-Whoami/KokoOS">KokoOS</a><br>
-  <a href="./docs/architecture.md">Architecture</a> ·
-  <a href="./docs/scheduler-and-sync.md">Scheduler &amp; Sync</a> ·
-  <a href="./docs/arch-porting.md">Architecture Porting</a>
-</p>
+The KokoOS kernel is a fixed-memory, priority-preemptive tickless deadline scheduler with native task, synchronization (`mutex_t`, `cond_t`, `event_t`, `waitq_t`), monotonic time, and CPU architecture interfaces. It has zero dependency on POSIX, libc, filesystems, drivers, or parent OS headers (`make check-boundaries` enforces this).
 
-## Mental model
+It builds standalone via `kernel/Makefile` (`make -C kernel test`, `make -C kernel bench`) or as `libkernel.a` via `kernel/module.mk` in the parent firmware build.
 
-The kernel lets small programs take turns using one CPU. It also provides a [mutex](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#mutex) and [condition variables](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#condition-variable) so [tasks](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#task) can coordinate.
+## Architecture & Invariants
 
-It can run on its own or as part of KokoOS.
+- **Priorities:** Priority `0` is highest; user tasks use `0..MAX_PRIORITIES - 2`, and the idle task permanently runs at `MAX_PRIORITIES - 1`. An $O(1)$ 32-bit ready bitmap selects the highest-priority runnable task.
+- **Contiguous `.bss.tcbs.*` Slot Model:** `sched_idle_task` (`id == 0`, `TASK_NONE`) resides in `.bss.tcbs.0`, static `TASK_DEFINE` / `ENTRY_DEFINE` TCBs in `.bss.tcbs.1`, and optional pooled `dyn_tcbs[MAX_DYNAMIC_TASKS]` in `.bss.tcbs.2`. All slots resolve directly as `&__start_tcbs[id]` with zero `sched_slots[]` pointer indirection. Zero-initialized `.bss` means `sched_init()` requires no zeroing loops on embedded targets.
+- **Packed `task_t`:** `task_t` (`kernel/include/kernel/task_layout.h`) packs `stack_ptr` at offset `0`, pointers (`stack_base`, `exit_value`, `held_mutexes`, `waitq`), `tick_t deadline`, `task_errno`, and 1-byte indices (`28 B` on 32-bit ARM benchmark config; `64 B` on 64-bit host).
+- **Tickless Deadlines:** Monotonic `tick_t` wraps safely in 32-bit (`COUNTER_BITS=32`, default) or 64-bit (`COUNTER_BITS=64`) using constant-ratio `TICKS_PER_US = COUNTER_HZ / 1000000ULL`, avoiding 64-bit division helpers on Cortex-M4.
+- **Wait Queues & Events:** `waitq_t` is a 2-byte (`head`, `tail`) FIFO task list. `event_t` (`8 B`) blocks tasks on `waitq_t` under one critical section (`event_wait_any`, `event_wait_all`) without `task_yield()` spinning.
+- **Unified Status Codes:** Kernel and sync APIs return `EOK` (`0`) on success and `-Exxx` (`-EINVAL`, `-EBUSY`, `-EAGAIN`, `-EPERM`, `-ETIMEDOUT`, `-ENOSYS`, `-ENOENT`, `-EMFILE`, `-EBADF`) on error.
 
-## Walkthrough
+## Files & Modules (`kernel/module.mk`)
 
-The [architecture guide](./docs/architecture.md) describes the kernel's task storage and its boundary with CPU-specific code. The [scheduler](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#scheduler) is described in the [scheduler and synchronization guide](./docs/scheduler-and-sync.md), which explains task selection, sleeps, joins, mutexes, and condition variables. The [porting guide](./docs/arch-porting.md) lists the functions a CPU backend must provide.
-
-The parent KokoOS [architecture chapter](https://github.com/0-Whoami/KokoOS/blob/master/docs/internals/Architecture.md) covers the whole operating system, including its layers, boot flow, [linker sections](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#linker-section), and system-wide memory layout. This kernel documentation focuses on behavior inside the submodule and remains readable without that chapter.
-
-## Exact specification
-
-<details>
-<summary>Kernel features, layout, and build commands</summary>
-
-### Features
-
-- **[Priority](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#priority) [scheduler](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#scheduler):** A 32-bit [ready-queue bitmap](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#ready-queue) selects among up to `MAX_PRIORITIES` levels. User [task slots](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#task-slot) use a bitmask when `MAX_TASKS <= 32`. Equal-priority rotation is controlled by `SCHED_ROUND_ROBIN` and `SCHED_RR_TICKS`.
-- **Preallocated task storage:** `task_slots[MAX_TASKS]` indexes active tasks. [Static allocation](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#static-allocation) uses caller-supplied [TCBs](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#tcb) and stack storage. The optional [dynamic task pool](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#dynamic-task-pool) supplies dynamic TCBs and default stacks; a value of `0` omits both arrays.
-- **Thread and synchronization APIs:** `pthread_create` uses the dynamic task pool; task joining is controlled by `ENABLE_TASK_JOIN`. Condition-variable functions are compiled when `ENABLE_CONDVAR` is non-zero. `MUTEX_PRIORITY_INHERIT` controls [priority inheritance](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#priority-inheritance).
-- **CPU backends:** The [architecture backend](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#architecture-backend) in `arch/host/` supports standalone host tests. `arch/arm/armv7em/` supports [ARMv7E-M](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#armv7e-m), with optional [FPU](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#fpu) stacking, [MPU](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#mpu) stack protection, and [stack guards](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#stack-guard).
-- **[Compile-time](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#compile-time) acceleration:** `include/accel.h` selects [CRC-32](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#crc-32), memory-copy, and signed 16-bit dot-product implementations from `HAS_CRC`, [DMA](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#dma), [DSP](https://github.com/0-Whoami/KokoOS/blob/master/docs/glossary.md#dsp), and `CRC32_FAST`.
-
-### Layout
-
-| Path | Purpose |
+| Path | Role |
 |---|---|
-| `arch/` | CPU backends (`host/`, `arm/armv7em/`) |
-| `include/` | Public kernel and architecture headers |
-| `src/` | Scheduler and thread/synchronization implementations |
-| `tests/` | Host verification and benchmark programs |
-| `docs/` | Kernel architecture, scheduler, and porting guides |
+| `kernel/module.mk` | Component manifest listing `KERNEL_CORE_SRCS`, optional module sources, arch sources, and `KERNEL_KEYS` |
+| `kernel/Makefile` | Standalone host unit-test/benchmark and cross-arch archive build (`tests/tcbs.ld`) |
+| `kernel/include/kernel/arch.h` | CPU-portable architecture port contract (implemented by `kernel/arch/*`) |
+| `kernel/include/kernel/board.h` | Kernel-called board hardware timer contract (implemented by `boards/*`) |
+| `kernel/include/kernel/config.h` | Wrapper including generated `<config.h>` and `<kernel/config_check.h>` |
+| `kernel/include/kernel/config_check.h` | Compile-time `_Static_assert` validation for all `CONFIG_KEYS` |
+| `kernel/include/kernel/critical.h` | Public `critical_enter()` / `critical_exit()` interrupt-masking API |
+| `kernel/include/kernel/debug.h` | Debug-only `KERNEL_ASSERT()` invariant macro |
+| `kernel/include/kernel/event.h` | Kernel blocking 32-bit `event_t` API (`event_set`, `event_wait_any`, `event_wait_all`) |
+| `kernel/include/kernel/sched.h` | Consolidated `sched_ctx`, idle/overflow hooks, `sched_prepare_next_task()`, and `sched_wait_*` APIs |
+| `kernel/include/kernel/status.h` | Standard POSIX-aligned `EOK` (`0`) and `-Exxx` error codes (`#ifndef`-guarded) |
+| `kernel/include/kernel/sync.h` | Native `mutex_t` (with nested PI) and 2-byte `cond_t` API (`ENABLE_SYNC`, `MUTEX_PRIORITY_INHERIT`, `ENABLE_CONDVAR`) |
+| `kernel/include/kernel/task.h` | `TASK_DEFINE`, `TASK_STACK_DEFINE`, `task_create_static`, `task_create`, `task_exit`, `task_join`, `task_detach` |
+| `kernel/include/kernel/task_layout.h` | Packed `task_t` layout, `task_state_t`, `TASK_NONE` |
+| `kernel/include/kernel/time.h` | `tick_t`, `time_counter_hz()`, `time_now()`, `time_elapsed_us()`, checked `task_sleep_us/ms`, `task_sleep_ticks`, `task_sleep_until` |
+| `kernel/include/kernel/waitq.h` | 2-byte `waitq_t`, `waitq_wait_locked`, `waitq_wake_one`, `waitq_wake_all` |
+| `kernel/src/sched.c` | Core tickless priority scheduler, wait queues, deadline queue, `sched_idle_task` (`.bss.tcbs.0`) |
+| `kernel/src/sched_priv.h` | Private scheduler declarations and `sched_ctz32()` shared across `kernel/src/*.c` |
+| `kernel/src/event.c` | Kernel blocking `event_t` implementation |
+| `kernel/src/sync.c` | Optional `mutex_t` (with nested PI chain scan) and `cond_t` (`KERNEL_MODULES=sync`) |
+| `kernel/src/dyn_task.c` | Optional zero-init `dyn_used_mask` and `.bss.tcbs.2` `dyn_tcbs[]` pool (`KERNEL_MODULES=dyn_task`) |
+| `kernel/src/task_join.c` | Optional `task_join()` and `task_detach()` (`KERNEL_MODULES=join`) |
+| `kernel/src/task_errno.c` | Optional per-task `task_errno_ptr()` (`KERNEL_MODULES=task_errno`) |
+| `kernel/src/stack_guard.c` | Optional stack overflow canary notification (`KERNEL_MODULES=stack_guard`) |
+| `kernel/arch/host/include/arch_inline.h` | Host port inline fast-path hook (empty; out-of-line in `arch.c`) |
+| `kernel/arch/host/include/arch_hooks.h` | Deterministic fake-clock hooks for `kernel/tests/test_kernel.c` |
+| `kernel/arch/host/src/arch.c` | Host fiber, `CLOCK_MONOTONIC`, and fake-clock HAL (`TARGET=host`) |
+| `kernel/arch/host/src/context_x86_64.S` | Fast SysV AMD64 callee-save fiber context switch (`x86_64` host, with `ucontext_t` portable fallback) |
+| `kernel/arch/arm/armv7em/src/arch.c` | ARMv7E-M HAL: `BASEPRI` lock, atomic `WFI`, FPU, MPU stack guard |
+| `kernel/arch/arm/armv7em/src/context.S` | ARMv7E-M `arch_start_first_task` and single-base `sched_ctx` `PendSV_Handler` |
+| `kernel/arch/arm/armv7em/include/arch_inline.h` | Inline `arch_irq_lock()`, `arch_irq_unlock()`, `arch_yield()`, `arch_switch_context()` |
 
-### Build and test
+## `CONFIG_KEYS`
 
-Run these commands from the KokoOS repository root:
+`KERNEL_KEYS`: `TARGET_ARMV7EM`, `BUILD_DEBUG`, `ENABLE_SYNC`, `ENABLE_DYN_TASK`, `MAX_DYNAMIC_TASKS`, `ENABLE_TASK_JOIN`, `ENABLE_TASK_ERRNO`, `ENABLE_STACK_GUARD`, `RR_SLICE_US`.
+
+## Build and Test
 
 ```sh
-# Standalone kernel tests on the Linux host
-make test
-
-# Cross-build KokoOS for ARMv7E-M (requires arm-none-eabi-gcc)
-make ARCH=arm
-
-# Generate Doxygen API and internal-reference HTML (requires doxygen)
-make docs
+make -C kernel test
+make -C kernel test BUILD=release
+make -C kernel test TOOLCHAIN=clang
+make -C kernel bench
 ```
-
-</details>

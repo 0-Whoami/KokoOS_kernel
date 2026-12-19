@@ -1,9 +1,9 @@
 /**
- * @file kernel/arch/arm/armv7em/context.S
+ * @file kernel/arch/arm/armv7em/src/context.S
  * @brief ARMv7E-M context switch (PendSV_Handler) and initial task launch (arch_start_first_task).
  */
 
-#include "config_defaults.h"
+#include <kernel/config.h>
 
     .syntax unified
     .thumb
@@ -11,10 +11,9 @@
     .global arch_start_first_task
     .global PendSV_Handler
 #if HAS_MPU || ENABLE_STACK_GUARD
-    .extern arch_prepare_next_task
+    .extern sched_prepare_next_task
 #else
-    .extern sched_current_task
-    .extern sched_pending_next_task
+    .extern sched_ctx
 #endif
 
     .text
@@ -43,8 +42,9 @@ arch_start_first_task:
     isb
     cpsie i
     pop {r0-r3, r12, lr}
-    ldr r12, [sp]           /* Entry point (PC) */
+    ldr r12, [sp]           /* Halfword-aligned entry address from stacked PC */
     add sp, sp, #8          /* Discard stacked PC and xPSR */
+    orr.w r12, r12, #1      /* Restore Thumb bit for the direct branch */
     bx r12
 
     .align 2
@@ -54,7 +54,7 @@ arch_start_first_task:
  * @pre Triggered at lowest exception priority via `SCB_ICSR.PENDSVSET`; Thread mode uses PSP.
  * @note Masks interrupts up to `KERNEL_IRQ_PRIO` via `BASEPRI` while saving software (and optional
  *       FPU) registers onto PSP. Uses a fast inline TCB pointer swap when `!(HAS_MPU || ENABLE_STACK_GUARD)`,
- *       or calls `arch_prepare_next_task(psp)` when MPU/stack-guard checks are active. Restores
+ *       or calls `sched_prepare_next_task(psp)` when MPU/stack-guard checks are active. Restores
  *       incoming task registers, updates PSP, restores `BASEPRI`, and returns via `bx lr`.
  */
 PendSV_Handler:
@@ -73,21 +73,18 @@ PendSV_Handler:
 #endif
 #if HAS_MPU || ENABLE_STACK_GUARD
     push {r2, lr}
-    bl arch_prepare_next_task
+    bl sched_prepare_next_task
     pop {r2, lr}
 #else
-    ldr r1, =sched_current_task
-    ldr r3, [r1]                /* r3 = sched_current_task */
-    cbz r3, 1f
-    str r0, [r3]                /* sched_current_task->stack_ptr = r0 */
-1:
-    ldr r12, =sched_pending_next_task
-    ldr r3, [r12]               /* r3 = sched_pending_next_task */
+    ldr r1, =sched_ctx
+    ldr r3, [r1, #0]            /* r3 = sched_ctx.current (non-NULL post sched_start) */
+    str r0, [r3]                /* sched_ctx.current->stack_ptr = r0 */
+    ldr r3, [r1, #4]            /* r3 = sched_ctx.pending */
     cbz r3, 2f
-    str r3, [r1]                /* sched_current_task = sched_pending_next_task */
-    movs r1, #0
-    str r1, [r12]               /* sched_pending_next_task = NULL */
-    ldr r0, [r3]                /* r0 = sched_current_task->stack_ptr */
+    str r3, [r1, #0]            /* sched_ctx.current = sched_ctx.pending */
+    movs r12, #0
+    str r12, [r1, #4]           /* sched_ctx.pending = NULL */
+    ldr r0, [r3]                /* r0 = sched_ctx.current->stack_ptr */
 2:
 #endif
 #if HAS_FPU
