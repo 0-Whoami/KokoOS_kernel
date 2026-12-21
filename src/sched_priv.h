@@ -59,6 +59,16 @@ void    sched_task_init_and_schedule(task_t *tcb, uint8_t slot_id,
                                      void *(*entry)(void *), void *arg,
                                      task_id_t *out_id);
 void    sched_reschedule_locked(void);
+/**
+ * @brief Reschedules the current task, unlocks IRQs so deferred PendSV switches out
+ *        synchronously, and re-locks IRQs upon resuming the task.
+ *
+ * @param[in] key Lock key returned by arch_irq_lock().
+ * @return Lock key from the post-resume arch_irq_lock() call to pass to arch_irq_unlock().
+ * @pre Caller holds arch_irq_lock() at task level (not inside an ISR) with
+ *      @p key unmasking PendSV (e.g. `BASEPRI == 0` on ARMv7E-M).
+ */
+uint32_t sched_block_unlock(uint32_t key);
 void    sched_deadline_sync_locked(tick_t now);
 void    sched_rearm_deadline_locked(tick_t now);
 void    sched_rotate_rr_locked(void);

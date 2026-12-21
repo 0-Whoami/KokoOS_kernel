@@ -82,6 +82,39 @@ static void list_append(uint8_t *head, uint8_t *tail, task_t *task)
     *tail = id;
 }
 
+#if !TARGET_HOST
+/**
+ * @brief Prepends @p task to the head of doubly linked queue `[head, tail]`.
+ */
+static void list_prepend(uint8_t *head, uint8_t *tail, task_t *task)
+{
+    KERNEL_ASSERT(task != NULL);
+    KERNEL_ASSERT((size_t)task->id < sched_tcb_count());
+    KERNEL_ASSERT(task->next == TASK_NONE && task->prev == TASK_NONE);
+    uint8_t id       = task->id;
+    uint8_t old_head = *head;
+    task->prev       = TASK_NONE;
+    task->next       = old_head;
+    if (old_head != TASK_NONE) {
+        sched_tcb(old_head)->prev = id;
+    } else {
+        *tail = id;
+    }
+    *head = id;
+}
+
+/**
+ * @brief Enqueues @p task at the head of its priority ready queue.
+ */
+static void sched_ready_enqueue_front(task_t *task)
+{
+    KERNEL_ASSERT(task->priority < IDLE_PRIORITY);
+    uint8_t prio = task->priority;
+    list_prepend(&sched_ready_head[prio], &ready_tail[prio], task);
+    sched_ready_mask |= (1u << prio);
+}
+#endif
+
 /**
  * @brief Unlinks @p task from doubly linked queue `[head, tail]`.
  */
@@ -252,6 +285,9 @@ static void switch_to_locked(task_t *prev, task_t *next)
 {
     next->state = TASK_RUNNING;
     if (next == prev) {
+#if !TARGET_HOST
+        sched_ctx.pending = NULL;
+#endif
         return;
     }
 
@@ -271,6 +307,11 @@ static void switch_to_locked(task_t *prev, task_t *next)
 void sched_rotate_rr_locked(void)
 {
 #if RR_SLICE_US > 0
+#if !TARGET_HOST
+    if (sched_ctx.pending) {
+        return;
+    }
+#endif
     task_t *prev = sched_ctx.current;
     if (!prev || prev == &sched_idle_task || prev->state != TASK_RUNNING) {
         return;
@@ -302,6 +343,13 @@ static void reschedule_with_now_locked(uint8_t have_now, tick_t now)
         return;
     }
 
+#if TARGET_HOST
+    task_t *running = prev;
+#else
+    /* Compare and requeue against the pending task when PendSV has not run yet. */
+    task_t *running = sched_ctx.pending ? sched_ctx.pending : prev;
+#endif
+
 #if ENABLE_STACK_GUARD && TARGET_HOST
     if (!arch_stack_guard_check(prev->stack_base, prev->stack_ptr)) {
         sched_overflow_notify(prev);
@@ -309,7 +357,7 @@ static void reschedule_with_now_locked(uint8_t have_now, tick_t now)
 #endif
 
     if (sched_ready_mask == 0u) {
-        if (prev->state != TASK_RUNNING) {
+        if (running->state != TASK_RUNNING) {
             switch_to_locked(prev, &sched_idle_task);
         }
         rearm_deadline_locked(have_now, now);
@@ -317,20 +365,32 @@ static void reschedule_with_now_locked(uint8_t have_now, tick_t now)
     }
 
     uint32_t prio = sched_ctz32(sched_ready_mask);
-    if (prev->state == TASK_RUNNING) {
-        if (prio
+    if (running->state == TASK_RUNNING) {
+        int preempt;
 #if RR_SLICE_US > 0
-                >
+#if !TARGET_HOST
+        preempt = (running != prev) ? (prio < running->priority)
+                                    : (prio <= running->priority);
 #else
-                >=
+        preempt = (prio <= running->priority);
 #endif
-                prev->priority) {
+#else
+        preempt = (prio < running->priority);
+#endif
+        if (!preempt) {
             rearm_deadline_locked(have_now, now);
             return;
         }
-        prev->state = TASK_READY;
-        if (prev != &sched_idle_task) {
-            sched_ready_enqueue(prev);
+        running->state = TASK_READY;
+        if (running != &sched_idle_task) {
+#if !TARGET_HOST
+            if (running != prev) {
+                sched_ready_enqueue_front(running);
+            } else
+#endif
+            {
+                sched_ready_enqueue(running);
+            }
         }
     }
 
@@ -343,6 +403,13 @@ static void reschedule_with_now_locked(uint8_t have_now, tick_t now)
 void sched_reschedule_locked(void)
 {
     reschedule_with_now_locked(0u, (tick_t)0);
+}
+
+uint32_t sched_block_unlock(uint32_t key)
+{
+    sched_reschedule_locked();
+    arch_irq_unlock(key);
+    return arch_irq_lock();
 }
 
 static void *idle_entry(void *arg)
@@ -776,8 +843,11 @@ int sched_wait_enqueue_until_now(waitq_t *wq, tick_t now,
     deadline_insert(self, abs_deadline);
     self->state = TASK_BLOCKED;
 
+    /* Unlock with ISB so deferred PendSV switches out before reading timeout state. */
     reschedule_with_now_locked(1u, now);
-    int rc = (self->flags & TASK_FLAG_TIMEDOUT) ? -ETIMEDOUT : EOK;
+    arch_irq_unlock(irq_key);
+    irq_key = arch_irq_lock();
+    int rc  = (self->flags & TASK_FLAG_TIMEDOUT) ? -ETIMEDOUT : EOK;
     self->flags &= (uint8_t)~TASK_FLAG_TIMEDOUT;
     arch_irq_unlock(irq_key);
     return rc;

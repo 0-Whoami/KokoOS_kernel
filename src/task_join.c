@@ -55,7 +55,7 @@ int task_join(task_id_t id, void **out_value)
         }
         target->joiner          = sched_ctx.current->id;
         sched_ctx.current->state = TASK_BLOCKED;
-        sched_reschedule_locked();
+        key = sched_block_unlock(key);
     }
 
     if (out_value) {
