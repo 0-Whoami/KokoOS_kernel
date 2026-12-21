@@ -57,6 +57,11 @@
 #define ENABLE_HOOKS 0
 #endif
 
+/** @brief Enables (`1`) SMP memory ordering barriers (`0` = single-core signal fences only). */
+#ifndef ARCH_SMP
+#define ARCH_SMP 0
+#endif
+
 /* --- Separate architecture and board alignment constants (never conflated) --- */
 #if TARGET_HOST
 /** @brief Target C ABI stack pointer alignment in bytes. */

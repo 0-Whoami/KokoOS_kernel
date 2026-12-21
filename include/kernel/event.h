@@ -85,7 +85,13 @@ static inline uint32_t event_get(const event_t *ev)
         return 0u;
     }
 #endif
+#if ARCH_SMP
     return __atomic_load_n(&ev->bits, __ATOMIC_ACQUIRE);
+#else
+    uint32_t bits = __atomic_load_n(&ev->bits, __ATOMIC_RELAXED);
+    __atomic_signal_fence(__ATOMIC_ACQUIRE);
+    return bits;
+#endif
 }
 
 /**

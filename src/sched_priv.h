@@ -27,8 +27,16 @@ extern task_t   __stop_tcbs[];
 extern task_t   sched_idle_task;
 #endif
 extern uint32_t sched_ready_mask;
+#if ENABLE_SYNC
+/** @brief Cached current task slot ID (`0` when idle or before sched_start()). */
+extern uint8_t  sched_cur_id;
+#endif
 #if !UNIQUE_PRIORITIES
 extern uint8_t  sched_ready_tail[MAX_PRIORITIES - 1];
+#endif
+
+#if !TARGET_HOST && ENABLE_SYNC && !(HAS_MPU || ENABLE_STACK_GUARD)
+void    sched_set_cur_id_from_tcb(const task_t *t);
 #endif
 
 /**

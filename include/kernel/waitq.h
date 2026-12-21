@@ -68,7 +68,13 @@ static inline void waitq_init(waitq_t *wq)
 KERNEL_NONNULL(1)
 static inline bool waitq_empty(const waitq_t *wq)
 {
+#if ARCH_SMP
     return __atomic_load_n(&wq->tail, __ATOMIC_ACQUIRE) == TASK_NONE;
+#else
+    uint8_t tail = __atomic_load_n(&wq->tail, __ATOMIC_RELAXED);
+    __atomic_signal_fence(__ATOMIC_ACQUIRE);
+    return tail == TASK_NONE;
+#endif
 }
 
 /**
@@ -91,7 +97,13 @@ static inline void wait1_init(wait1_t *w)
 KERNEL_NONNULL(1)
 static inline bool wait1_empty(const wait1_t *w)
 {
+#if ARCH_SMP
     return __atomic_load_n(&w->waiter, __ATOMIC_ACQUIRE) == TASK_NONE;
+#else
+    uint8_t waiter = __atomic_load_n(&w->waiter, __ATOMIC_RELAXED);
+    __atomic_signal_fence(__ATOMIC_ACQUIRE);
+    return waiter == TASK_NONE;
+#endif
 }
 
 /**

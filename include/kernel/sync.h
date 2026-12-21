@@ -20,18 +20,36 @@ extern "C" {
 #if ENABLE_SYNC
 
 /**
- * @brief Native kernel mutex with optional 1-hop priority inheritance (`ENABLE_PI`).
+ * @brief Native kernel mutex with optional lazy 1-hop priority inheritance (`ENABLE_PI`).
  *
+ * `owner == TASK_NONE` denotes unlocked; `owner` and `wq` share the first 16-bit
+ * halfword for single-instruction atomic fast-path unlock on ARMv7E-M.
  * All-bits-zero (`MUTEX_INITIALIZER` / `.bss`) is a valid unlocked state.
  */
-typedef struct mutex {
-    uint8_t owner;  /**< Owning task index (`TASK_NONE` when unlocked). */
-    uint8_t locked; /**< Non-zero when locked, `0` when unlocked. */
-    waitq_t wq;     /**< Circular FIFO queue of tasks blocked waiting on this mutex. */
+typedef struct __attribute__((aligned(2))) mutex {
+    uint8_t owner; /**< Owning task index (`TASK_NONE` when unlocked). */
+    waitq_t wq;    /**< Circular FIFO queue of tasks blocked waiting on this mutex. */
 #if ENABLE_PI
+    uint8_t       pi_linked; /**< Non-zero while linked on owner's `held_mutexes`. */
     struct mutex *next_held; /**< Intrusive list link on owner's `held_mutexes`. */
 #endif
 } mutex_t;
+
+#ifdef __cplusplus
+static_assert(offsetof(mutex_t, owner) == 0u && offsetof(mutex_t, wq) == 1u,
+              "mutex_t owner and wq must share the first 16-bit halfword");
+static_assert(alignof(mutex_t) >= 2u, "mutex_t must be at least 2-byte aligned");
+#if !ENABLE_PI
+static_assert(sizeof(mutex_t) == 2u, "mutex_t without PI must be 2 bytes");
+#endif
+#else
+_Static_assert(offsetof(mutex_t, owner) == 0u && offsetof(mutex_t, wq) == 1u,
+               "mutex_t owner and wq must share the first 16-bit halfword");
+_Static_assert(_Alignof(mutex_t) >= 2u, "mutex_t must be at least 2-byte aligned");
+#if !ENABLE_PI
+_Static_assert(sizeof(mutex_t) == 2u, "mutex_t without PI must be 2 bytes");
+#endif
+#endif
 
 /**
  * @brief Native kernel condition variable wait queue (`1` byte).
@@ -100,6 +118,109 @@ int mutex_trylock(mutex_t *m) KERNEL_NONNULL(1);
  * @retval -EPERM  Mutex is not locked by the calling task.
  */
 int mutex_unlock(mutex_t *m) KERNEL_NONNULL(1);
+
+/**
+ * @brief Slow path for mutex_lock() handling contention, PI linking/boosting, and runtime checks.
+ *
+ * @param[in,out] m Mutex to lock.
+ * @retval EOK     Mutex acquired.
+ * @retval -EINVAL `m` is `NULL` (when `ENABLE_RUNTIME_CHECKS == 1`).
+ */
+int mutex_lock_slow(mutex_t *m) KERNEL_NONNULL(1);
+
+/**
+ * @brief Slow path for mutex_unlock() handling waiters, PI unlinking/restoration, and errors.
+ *
+ * @param[in,out] m Mutex to unlock.
+ * @retval EOK     Mutex released.
+ * @retval -EINVAL `m` is `NULL` (when `ENABLE_RUNTIME_CHECKS == 1`).
+ * @retval -EPERM  Mutex is not locked by the calling task.
+ */
+int mutex_unlock_slow(mutex_t *m) KERNEL_NONNULL(1);
+
+#if TARGET_ARMV7EM && !ENABLE_RUNTIME_CHECKS
+/** @brief Cached current task slot ID (`0` when idle or before sched_start()). */
+extern uint8_t sched_cur_id;
+
+/**
+ * @brief Lock-free ARMv7E-M fast path for mutex_lock() using `LDREXB`/`STREXB`.
+ *
+ * Avoids `BASEPRI` masking, `ISB`, and `held_mutexes` manipulation on uncontended locks.
+ *
+ * @param[in,out] m Mutex to lock (non-null).
+ * @retval EOK Mutex acquired (or result of mutex_lock_slow()).
+ */
+KERNEL_NONNULL(1)
+static inline int mutex_lock_fast(mutex_t *m)
+{
+    uint8_t self_id = sched_cur_id;
+    if (self_id != 0u) {
+        for (;;) {
+            uint32_t cur;
+            uint32_t fail;
+            __asm__ volatile("ldrexb %0, [%1]" : "=r"(cur) : "r"(&m->owner) : "memory");
+            if (cur != 0u) {
+                __asm__ volatile("clrex" ::: "memory");
+                break;
+            }
+            __asm__ volatile("strexb %0, %1, [%2]"
+                             : "=&r"(fail)
+                             : "r"((uint32_t)self_id), "r"(&m->owner)
+                             : "memory");
+            if (fail == 0u) {
+                __atomic_signal_fence(__ATOMIC_ACQUIRE);
+                return EOK;
+            }
+        }
+    }
+    return mutex_lock_slow(m);
+}
+
+/**
+ * @brief Lock-free ARMv7E-M fast path for mutex_unlock() using `LDREXH`/`STREXH`.
+ *
+ * Atomically checks `owner == self_id && wq.tail == 0` over the shared 16-bit halfword
+ * and clears `owner` to `0` without `BASEPRI` masking or `ISB`. Using `LDREXH`/`STREXH`
+ * prevents a preemption between checking `wq.tail` and clearing `owner` from stranding
+ * a newly queued waiter.
+ *
+ * @param[in,out] m Mutex to unlock (non-null).
+ * @retval EOK    Mutex released.
+ * @retval -EPERM Result of mutex_unlock_slow() on ownership mismatch.
+ */
+KERNEL_NONNULL(1)
+static inline int mutex_unlock_fast(mutex_t *m)
+{
+    __atomic_signal_fence(__ATOMIC_RELEASE);
+    uint8_t self_id = sched_cur_id;
+    if (self_id != 0u
+#if ENABLE_PI
+        && __atomic_load_n(&m->pi_linked, __ATOMIC_RELAXED) == 0u
+#endif
+    ) {
+        for (;;) {
+            uint32_t state;
+            uint32_t fail;
+            __asm__ volatile("ldrexh %0, [%1]" : "=r"(state) : "r"(m) : "memory");
+            if (state != (uint32_t)self_id) {
+                __asm__ volatile("clrex" ::: "memory");
+                break;
+            }
+            __asm__ volatile("strexh %0, %1, [%2]"
+                             : "=&r"(fail)
+                             : "r"(0u), "r"(m)
+                             : "memory");
+            if (fail == 0u) {
+                return EOK;
+            }
+        }
+    }
+    return mutex_unlock_slow(m);
+}
+
+#define mutex_lock(m)   mutex_lock_fast(m)
+#define mutex_unlock(m) mutex_unlock_fast(m)
+#endif /* TARGET_ARMV7EM && !ENABLE_RUNTIME_CHECKS */
 
 #if ENABLE_CONDVAR
 #ifdef __cplusplus

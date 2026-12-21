@@ -41,6 +41,23 @@ uint8_t sched_ready_tail[MAX_PRIORITIES - 1];
 /** @brief Consolidated currently-running and deferred-switch task pointers. */
 sched_ctx_t sched_ctx;
 
+#if ENABLE_SYNC
+/** @brief Cached current task slot ID (`0` when idle or before sched_start()). */
+uint8_t sched_cur_id;
+#endif
+
+/**
+ * @brief Updates cached @ref sched_cur_id to match @p cur when `ENABLE_SYNC == 1`.
+ */
+static inline void sched_sync_cur_id(const task_t *cur)
+{
+#if ENABLE_SYNC
+    sched_cur_id = cur ? sched_tcb_id(cur) : 0u;
+#else
+    (void)cur;
+#endif
+}
+
 #if ENABLE_HOOKS
 /** @brief Registered optional idle enter/exit callbacks (invoked unlocked around sleep). */
 static sched_idle_hook_t idle_enter_hook;
@@ -399,6 +416,7 @@ static void switch_to_locked(task_t *prev, task_t *next)
 
 #if TARGET_HOST
     sched_ctx.current = next;
+    sched_sync_cur_id(next);
     arch_switch_context(&prev->stack_ptr, next->stack_ptr);
 #else
     sched_ctx.pending = next;
@@ -645,6 +663,7 @@ static void *idle_entry(void *arg)
         {
             sched_ctx.current     = NULL;
             sched_ctx.pending     = NULL;
+            sched_sync_cur_id(NULL);
             sched_idle_task.state = TASK_READY;
             arch_irq_unlock(key);
             arch_stop_scheduler();
@@ -833,6 +852,7 @@ static void sched_reset(void)
     sched_ready_mask  = 0u;
     sched_ctx.current = NULL;
     sched_ctx.pending = NULL;
+    sched_sync_cur_id(NULL);
     active_user_tasks = 0u;
 #if ENABLE_TIMERS
     sleep_head     = TASK_NONE;
@@ -893,15 +913,18 @@ void sched_start(void)
 #if TARGET_HOST
     first->state      = TASK_RUNNING;
     sched_ctx.current = first;
+    sched_sync_cur_id(first);
 #else
     if (first) {
         first->state      = TASK_RUNNING;
         sched_ctx.current = first;
+        sched_sync_cur_id(first);
 #if HAS_MPU
         arch_mpu_set_stack_guard(first->stack_base);
 #endif
     } else {
         sched_ctx.current = NULL;
+        sched_sync_cur_id(NULL);
     }
     sched_ctx.pending = NULL;
 #endif
@@ -1168,6 +1191,48 @@ void wait1_wait_locked(wait1_t *w, uint32_t irq_key)
     arch_irq_unlock(irq_key);
 }
 
+#if UNIQUE_PRIORITIES && !TARGET_HOST
+/**
+ * @brief Hands off directly via `sched_ctx.pending` when @p woken preempts
+ *        the active/pending task, avoiding ready-bitmap enqueue/`ctz`/dequeue.
+ *
+ * Falls back (`0`) when timers have pending deadlines or @p woken does not beat
+ * the current/pending task.
+ *
+ * @param[in,out] woken Newly unblocked task (not yet enqueued in `sched_ready_mask`).
+ * @return `1` if direct handoff occurred, `0` otherwise.
+ * @pre Caller holds `arch_irq_lock()`.
+ */
+static inline int sched_direct_handoff_locked(task_t *woken)
+{
+#if ENABLE_TIMERS
+    if (sleep_head != TASK_NONE) {
+        return 0;
+    }
+#endif
+    task_t *prev = sched_ctx.current;
+    task_t *pend = sched_ctx.pending;
+    if (prev && !sched_task_higher_prio(woken, prev)) {
+        return 0;
+    }
+    if (pend && pend != SCHED_IDLE_TOKEN &&
+        sched_task_rank(woken) >= sched_task_rank(pend)) {
+        return 0;
+    }
+    if (pend && pend != SCHED_IDLE_TOKEN) {
+        pend->state = TASK_READY;
+        sched_ready_enqueue_front(pend);
+    } else if (prev && prev->state == TASK_RUNNING) {
+        prev->state = TASK_READY;
+        sched_ready_enqueue(prev);
+    }
+    woken->state      = TASK_RUNNING;
+    sched_ctx.pending = woken;
+    arch_yield();
+    return 1;
+}
+#endif
+
 int wait1_wake_one(wait1_t *w)
 {
     uint32_t key = arch_irq_lock();
@@ -1178,6 +1243,12 @@ int wait1_wake_one(wait1_t *w)
     }
     w->waiter    = TASK_NONE;
     task_t *task = sched_tcb(id);
+#if UNIQUE_PRIORITIES && !TARGET_HOST
+    if (sched_direct_handoff_locked(task)) {
+        arch_irq_unlock(key);
+        return 1;
+    }
+#endif
     task->state  = TASK_READY;
     sched_ready_enqueue(task);
     if (!sched_ctx.current || sched_task_higher_prio(task, sched_ctx.current)) {
@@ -1240,7 +1311,10 @@ int sched_wait_enqueue_until(waitq_t *wq, tick_t abs_deadline, uint32_t irq_key)
 }
 #endif
 
-static task_t *wait_wake_one_locked(waitq_t *wq)
+/**
+ * @brief Pops one waiter from @p wq and removes any associated deadline entry.
+ */
+static task_t *wait_pop_one_locked(waitq_t *wq)
 {
     task_t *task = cq_pop_front(&wq->tail);
     if (!task) {
@@ -1255,6 +1329,15 @@ static task_t *wait_wake_one_locked(waitq_t *wq)
 #endif
     }
 #endif
+    return task;
+}
+
+static task_t *wait_wake_one_locked(waitq_t *wq)
+{
+    task_t *task = wait_pop_one_locked(wq);
+    if (!task) {
+        return NULL;
+    }
     task->state = TASK_READY;
     sched_ready_enqueue(task);
     return task;
@@ -1268,10 +1351,17 @@ int sched_wait_wake_one_nosched(waitq_t *wq)
 
 int sched_wait_wake_one(waitq_t *wq)
 {
-    task_t *task = wait_wake_one_locked(wq);
+    task_t *task = wait_pop_one_locked(wq);
     if (!task) {
         return 0;
     }
+#if UNIQUE_PRIORITIES && !TARGET_HOST
+    if (sched_direct_handoff_locked(task)) {
+        return 1;
+    }
+#endif
+    task->state = TASK_READY;
+    sched_ready_enqueue(task);
     if (!sched_ctx.current || sched_task_higher_prio(task, sched_ctx.current)) {
         reschedule_with_now_locked(0u, (tick_t)0);
     }
@@ -1399,6 +1489,14 @@ void sched_timer_isr(void)
 }
 #endif /* ENABLE_TIMERS */
 
+#if !TARGET_HOST && ENABLE_SYNC && !(HAS_MPU || ENABLE_STACK_GUARD)
+/** @brief Updates cached @ref sched_cur_id from incoming TCB pointer (called by PendSV_Handler). */
+void sched_set_cur_id_from_tcb(const task_t *t)
+{
+    sched_cur_id = t ? sched_tcb_id(t) : 0u;
+}
+#endif
+
 uint32_t *sched_prepare_next_task(uint32_t *current_sp)
 {
     task_t *prev = sched_ctx.current;
@@ -1410,6 +1508,7 @@ uint32_t *sched_prepare_next_task(uint32_t *current_sp)
     if (pend == SCHED_IDLE_TOKEN) {
         sched_ctx.current = NULL;
         sched_ctx.pending = NULL;
+        sched_sync_cur_id(NULL);
 #if ENABLE_STACK_GUARD
         if (prev && !arch_stack_guard_check(prev->stack_base, current_sp)) {
             sched_overflow_notify(prev);
@@ -1421,6 +1520,7 @@ uint32_t *sched_prepare_next_task(uint32_t *current_sp)
     if (pend) {
         sched_ctx.current = pend;
         sched_ctx.pending = NULL;
+        sched_sync_cur_id(pend);
     }
 #if HAS_MPU && TARGET_ARMV7EM
     if (sched_ctx.current && sched_ctx.current != prev) {
