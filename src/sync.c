@@ -1,6 +1,6 @@
 /**
  * @file kernel/src/sync.c
- * @brief Native kernel mutexes (with multi-mutex priority inheritance) and condition variables.
+ * @brief Native kernel mutexes (with optional 1-hop priority inheritance) and condition variables.
  */
 
 #include "sched_priv.h"
@@ -17,8 +17,8 @@ _Static_assert(TASK_NONE == 0u, "Zero-initialized sync structs require TASK_NONE
 static void mutex_acquire_locked(mutex_t *m, task_t *self)
 {
     m->locked = 1u;
-    m->owner  = self ? self->id : TASK_NONE;
-#if MUTEX_PRIORITY_INHERIT
+    m->owner  = self ? sched_tcb_id(self) : TASK_NONE;
+#if ENABLE_PI
     if (self) {
         m->next_held       = self->held_mutexes;
         self->held_mutexes = m;
@@ -28,13 +28,13 @@ static void mutex_acquire_locked(mutex_t *m, task_t *self)
 #endif
 }
 
-#if MUTEX_PRIORITY_INHERIT
+#if ENABLE_PI
 /**
- * @brief Unlinks @p m from @p self's `held_mutexes` list and recomputes effective priority.
+ * @brief Unlinks @p m from @p self's `held_mutexes` list and recomputes 1-hop effective priority.
  *
- * Scans all remaining held mutexes and their waiter queues so nested mutex unlocks
- * retain the highest waiter priority across remaining held mutexes rather than
- * dropping prematurely to `base_priority`.
+ * Scans all remaining held mutexes and their circular waiter queues so nested mutex unlocks
+ * retain the highest waiter priority across remaining held mutexes rather than dropping
+ * prematurely to `base_priority`.
  */
 static void mutex_restore_priority_locked(mutex_t *m, task_t *self)
 {
@@ -62,10 +62,18 @@ static void mutex_restore_priority_locked(mutex_t *m, task_t *self)
         return;
     }
     for (mutex_t *held = self->held_mutexes; held != NULL; held = held->next_held) {
-        for (uint8_t wid = held->wq.head; wid != TASK_NONE;) {
+        uint8_t tail_id = held->wq.tail;
+        if (tail_id == TASK_NONE) {
+            continue;
+        }
+        uint8_t wid = sched_tcb(tail_id)->next;
+        for (;;) {
             task_t *w = sched_tcb(wid);
             if (w->priority < best_prio) {
                 best_prio = w->priority;
+            }
+            if (wid == tail_id) {
+                break;
             }
             wid = w->next;
         }
@@ -81,18 +89,18 @@ static void mutex_restore_priority_locked(mutex_t *m, task_t *self)
  */
 static int mutex_release_locked(mutex_t *m, task_t *self, int allow_resched)
 {
-    uint8_t self_id = self ? self->id : TASK_NONE;
+    uint8_t self_id = self ? sched_tcb_id(self) : TASK_NONE;
     if (!m->locked || m->owner != self_id) {
         return -EPERM;
     }
 
-#if MUTEX_PRIORITY_INHERIT
+#if ENABLE_PI
     mutex_restore_priority_locked(m, self);
 #endif
 
     m->locked = 0u;
     m->owner  = TASK_NONE;
-    if (m->wq.head != TASK_NONE) {
+    if (m->wq.tail != TASK_NONE) {
         if (allow_resched) {
             sched_wait_wake_one(&m->wq);
         } else {
@@ -137,7 +145,7 @@ int mutex_lock(mutex_t *m)
     uint32_t key  = arch_irq_lock();
     task_t  *self = sched_current();
     while (m->locked) {
-#if MUTEX_PRIORITY_INHERIT
+#if ENABLE_PI
         task_t *owner = (m->owner != TASK_NONE) ? sched_tcb(m->owner) : NULL;
         if (owner && self && self->priority < owner->priority) {
             sched_set_priority(owner, self->priority);
@@ -202,7 +210,7 @@ int cond_destroy(cond_t *c)
     }
 #endif
     uint32_t key = arch_irq_lock();
-    int      rc  = (c->wq.head != TASK_NONE) ? -EBUSY : EOK;
+    int      rc  = (c->wq.tail != TASK_NONE) ? -EBUSY : EOK;
     arch_irq_unlock(key);
     return rc;
 }
@@ -224,6 +232,7 @@ int cond_wait(cond_t *c, mutex_t *m)
     return mutex_lock(m);
 }
 
+#if ENABLE_TIMERS
 int cond_wait_timeout_us(cond_t *c, mutex_t *m, uint64_t timeout_us)
 {
 #if ENABLE_RUNTIME_CHECKS
@@ -250,6 +259,7 @@ int cond_wait_timeout_us(cond_t *c, mutex_t *m, uint64_t timeout_us)
     (void)mutex_lock(m);
     return wrc;
 }
+#endif /* ENABLE_TIMERS */
 
 int cond_signal(cond_t *c)
 {

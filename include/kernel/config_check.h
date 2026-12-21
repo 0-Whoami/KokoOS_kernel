@@ -31,6 +31,21 @@ _Static_assert(MAX_PRIORITIES >= 2 && MAX_PRIORITIES <= 32,
 _Static_assert(MAX_TASKS >= 2 && MAX_TASKS <= 255,
                "MAX_TASKS must be in [2, 255] (slot 0 is idle / TASK_NONE sentinel)");
 _Static_assert(ENABLE_SYNC == 0 || ENABLE_SYNC == 1, "ENABLE_SYNC must be 0 or 1");
+_Static_assert(ENABLE_PI == 0 || ENABLE_PI == 1, "ENABLE_PI must be 0 or 1");
+_Static_assert(ENABLE_RR == 0 || ENABLE_RR == 1, "ENABLE_RR must be 0 or 1");
+_Static_assert(ENABLE_TIMERS == 0 || ENABLE_TIMERS == 1, "ENABLE_TIMERS must be 0 or 1");
+_Static_assert(ENABLE_CONDVAR == 0 || ENABLE_CONDVAR == 1, "ENABLE_CONDVAR must be 0 or 1");
+_Static_assert(ENABLE_EVENT == 0 || ENABLE_EVENT == 1, "ENABLE_EVENT must be 0 or 1");
+_Static_assert(ENABLE_TASK_EXIT == 0 || ENABLE_TASK_EXIT == 1,
+               "ENABLE_TASK_EXIT must be 0 or 1");
+_Static_assert(UNIQUE_PRIORITIES == 0 || UNIQUE_PRIORITIES == 1,
+               "UNIQUE_PRIORITIES must be 0 or 1");
+_Static_assert(!ENABLE_PI || ENABLE_SYNC,
+               "ENABLE_PI=1 requires ENABLE_SYNC=1");
+_Static_assert(!ENABLE_RR || ENABLE_TIMERS,
+               "ENABLE_RR=1 requires ENABLE_TIMERS=1");
+_Static_assert(!ENABLE_CONDVAR || ENABLE_SYNC,
+               "ENABLE_CONDVAR=1 requires ENABLE_SYNC=1");
 _Static_assert(ENABLE_DYN_TASK == 0 || ENABLE_DYN_TASK == 1,
                "ENABLE_DYN_TASK must be 0 or 1");
 _Static_assert(MAX_DYNAMIC_TASKS >= 0 && MAX_DYNAMIC_TASKS < MAX_TASKS,
@@ -43,6 +58,14 @@ _Static_assert(ENABLE_TASK_ERRNO == 0 || ENABLE_TASK_ERRNO == 1,
                "ENABLE_TASK_ERRNO must be 0 or 1");
 _Static_assert(ENABLE_STACK_GUARD == 0 || ENABLE_STACK_GUARD == 1,
                "ENABLE_STACK_GUARD must be 0 or 1");
+_Static_assert(!UNIQUE_PRIORITIES || MAX_TASKS <= 32,
+               "UNIQUE_PRIORITIES=1 requires MAX_TASKS <= 32 for 32-bit ready mask");
+_Static_assert(!(UNIQUE_PRIORITIES && (ENABLE_PI || ENABLE_RR || ENABLE_DYN_TASK)),
+               "UNIQUE_PRIORITIES=1 is incompatible with ENABLE_PI, ENABLE_RR, or ENABLE_DYN_TASK");
+#ifdef ENABLE_APP_SPAWN
+_Static_assert(!(UNIQUE_PRIORITIES && ENABLE_APP_SPAWN),
+               "UNIQUE_PRIORITIES=1 is incompatible with ENABLE_APP_SPAWN");
+#endif
 _Static_assert(DEFAULT_STACK_SIZE >= 512u, "DEFAULT_STACK_SIZE must be >= 512 bytes");
 _Static_assert((DEFAULT_STACK_SIZE % TASK_STACK_ALIGN) == 0u,
                "DEFAULT_STACK_SIZE must be a multiple of TASK_STACK_ALIGN");

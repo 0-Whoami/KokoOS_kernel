@@ -1,6 +1,6 @@
 /**
  * @file kernel/arch/arm/armv7em/include/arch_inline.h
- * @brief Inline fast-path HAL primitives for ARMv7E-M (PendSV and BASEPRI).
+ * @brief Inline fast-path HAL primitives for ARMv7E-M (PendSV, BASEPRI, and board timers).
  */
 
 #ifndef ARCH_ARMV7EM_INLINE_H
@@ -63,5 +63,32 @@ static inline void arch_irq_unlock(uint32_t key)
         : "r"(key)
         : "memory");
 }
+
+#if ENABLE_TIMERS && !defined(__ASSEMBLER__)
+#include <kernel/board.h>
+
+/** @brief Signals `<kernel/arch.h>` that ARMv7E-M inlines timer wrappers onto `board_*`. */
+#define ARCH_HAS_INLINE_TIMERS 1
+
+static inline tick_t arch_counter_read(void)
+{
+    return board_counter_read();
+}
+
+static inline void arch_deadline_set(tick_t abs_tick)
+{
+    board_deadline_set(abs_tick);
+}
+
+static inline void arch_deadline_disable(void)
+{
+    board_deadline_disable();
+}
+
+static inline int arch_deadline_pending(void)
+{
+    return board_deadline_pending();
+}
+#endif /* ENABLE_TIMERS && !__ASSEMBLER__ */
 
 #endif /* ARCH_ARMV7EM_INLINE_H */

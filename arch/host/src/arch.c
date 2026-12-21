@@ -232,7 +232,7 @@ void arch_irq_unlock(uint32_t key)
     irq_depth = key;
 }
 
-tick_t arch_counter_read(void)
+static tick_t host_counter_read_raw(void)
 {
     if (host_fake_clock_on) {
         return host_fake_now;
@@ -255,6 +255,12 @@ tick_t arch_counter_read(void)
 #endif
 }
 
+#if ENABLE_TIMERS
+tick_t arch_counter_read(void)
+{
+    return host_counter_read_raw();
+}
+
 void arch_deadline_set(tick_t abs_tick)
 {
     host_deadline_target   = abs_tick;
@@ -274,11 +280,12 @@ int arch_deadline_pending(void)
         return 1;
     }
     if (host_deadline_is_armed &&
-        (stick_t)(arch_counter_read() - host_deadline_target) >= 0) {
+        (stick_t)(host_counter_read_raw() - host_deadline_target) >= 0) {
         return 1;
     }
     return 0;
 }
+#endif
 
 void arch_idle_wait(void)
 {
@@ -298,7 +305,7 @@ void arch_idle_wait(void)
     }
 
     uint64_t wait_ticks = 1000ULL; /* 1 ms fallback when no deadline armed */
-    tick_t   now        = arch_counter_read();
+    tick_t   now        = host_counter_read_raw();
     if (host_deadline_is_armed) {
         stick_t diff = (stick_t)(host_deadline_target - now);
         wait_ticks   = (diff > 0) ? (uint64_t)diff : 0ULL;

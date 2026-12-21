@@ -36,9 +36,15 @@ void sched_join_on_exit(task_t *self, void *exit_value)
 
 int task_join(task_id_t id, void **out_value)
 {
+#if TARGET_HOST
     if (id == 0u || (size_t)id >= sched_tcb_count()) {
         return -EINVAL;
     }
+#else
+    if (id == 0u || (size_t)id > sched_tcb_count()) {
+        return -EINVAL;
+    }
+#endif
 
     uint32_t key    = arch_irq_lock();
     task_t  *target = sched_tcb((uint8_t)id);
@@ -53,7 +59,7 @@ int task_join(task_id_t id, void **out_value)
             arch_irq_unlock(key);
             return -EINVAL;
         }
-        target->joiner          = sched_ctx.current->id;
+        target->joiner           = sched_tcb_id(sched_ctx.current);
         sched_ctx.current->state = TASK_BLOCKED;
         key = sched_block_unlock(key);
     }
@@ -68,9 +74,15 @@ int task_join(task_id_t id, void **out_value)
 
 int task_detach(task_id_t id)
 {
+#if TARGET_HOST
     if (id == 0u || (size_t)id >= sched_tcb_count()) {
         return -EINVAL;
     }
+#else
+    if (id == 0u || (size_t)id > sched_tcb_count()) {
+        return -EINVAL;
+    }
+#endif
 
     uint32_t key    = arch_irq_lock();
     task_t  *target = sched_tcb((uint8_t)id);

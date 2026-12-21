@@ -1,6 +1,6 @@
 /**
  * @file kernel/include/kernel/sync.h
- * @brief Native kernel mutexes (with nested priority inheritance) and condition variables.
+ * @brief Native kernel mutexes (with optional priority inheritance) and condition variables.
  */
 
 #ifndef KERNEL_SYNC_H
@@ -20,26 +20,26 @@ extern "C" {
 #if ENABLE_SYNC
 
 /**
- * @brief Native kernel mutex with optional nested priority inheritance.
+ * @brief Native kernel mutex with optional 1-hop priority inheritance (`ENABLE_PI`).
  *
  * All-bits-zero (`MUTEX_INITIALIZER` / `.bss`) is a valid unlocked state.
  */
 typedef struct mutex {
     uint8_t owner;  /**< Owning task index (`TASK_NONE` when unlocked). */
     uint8_t locked; /**< Non-zero when locked, `0` when unlocked. */
-    waitq_t wq;     /**< FIFO queue of tasks blocked waiting on this mutex. */
-#if MUTEX_PRIORITY_INHERIT
+    waitq_t wq;     /**< Circular FIFO queue of tasks blocked waiting on this mutex. */
+#if ENABLE_PI
     struct mutex *next_held; /**< Intrusive list link on owner's `held_mutexes`. */
 #endif
 } mutex_t;
 
 /**
- * @brief Native kernel condition variable wait queue (`2` bytes).
+ * @brief Native kernel condition variable wait queue (`1` byte).
  *
  * All-bits-zero (`COND_INITIALIZER` / `.bss`) is a valid initialized state.
  */
 typedef struct cond {
-    waitq_t wq; /**< FIFO queue of tasks blocked waiting on condition signal. */
+    waitq_t wq; /**< Circular FIFO queue of tasks blocked waiting on condition signal. */
 } cond_t;
 
 #ifdef __cplusplus
@@ -73,7 +73,7 @@ int mutex_init(mutex_t *m) KERNEL_NONNULL(1);
 int mutex_destroy(mutex_t *m) KERNEL_NONNULL(1);
 
 /**
- * @brief Acquires @p m, blocking until available (boosting owner priority if configured).
+ * @brief Acquires @p m, blocking until available (boosting owner priority if `ENABLE_PI == 1`).
  *
  * @param[in,out] m Mutex to lock.
  * @retval EOK     Mutex acquired.
@@ -92,7 +92,7 @@ int mutex_lock(mutex_t *m) KERNEL_NONNULL(1);
 int mutex_trylock(mutex_t *m) KERNEL_NONNULL(1);
 
 /**
- * @brief Releases @p m, restoring inherited priority across remaining held mutexes.
+ * @brief Releases @p m, restoring inherited priority across remaining held mutexes if `ENABLE_PI == 1`.
  *
  * @param[in,out] m Mutex to unlock.
  * @retval EOK     Mutex released.
@@ -143,6 +143,7 @@ int cond_destroy(cond_t *c) KERNEL_NONNULL(1);
  */
 int cond_wait(cond_t *c, mutex_t *m) KERNEL_NONNULL(1, 2);
 
+#if ENABLE_TIMERS
 /**
  * @brief Atomically releases @p m and waits on @p c up to @p timeout_us microseconds.
  *
@@ -156,6 +157,7 @@ int cond_wait(cond_t *c, mutex_t *m) KERNEL_NONNULL(1, 2);
  * @retval -EOVERFLOW `timeout_us` overflows tick conversion.
  */
 int cond_wait_timeout_us(cond_t *c, mutex_t *m, uint64_t timeout_us) KERNEL_NONNULL(1, 2);
+#endif /* ENABLE_TIMERS */
 
 /**
  * @brief Wakes at most one waiter blocked on @p c.

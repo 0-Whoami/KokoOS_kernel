@@ -7,6 +7,8 @@
 #include <kernel/event.h>
 #include <kernel/sched.h>
 
+#if ENABLE_EVENT
+
 void event_set(event_t *ev, uint32_t mask)
 {
 #if ENABLE_RUNTIME_CHECKS
@@ -78,3 +80,5 @@ uint32_t event_wait_all(event_t *ev, uint32_t mask)
     arch_irq_unlock(key);
     return mask;
 }
+
+#endif /* ENABLE_EVENT */

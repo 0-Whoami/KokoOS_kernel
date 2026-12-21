@@ -73,15 +73,14 @@ int task_create(task_id_t *out_id, void *stack_addr, size_t stack_bytes,
         return -EAGAIN;
     }
 
-    task_t *tcb     = &dyn_tcbs[dyn_idx];
-    uint8_t slot_id = (uint8_t)(tcb - __start_tcbs);
+    task_t *tcb = &dyn_tcbs[dyn_idx];
     if (!stack_addr) {
         stack_addr  = default_stacks[dyn_idx];
         stack_bytes = DEFAULT_STACK_SIZE;
     }
 
     uint8_t flags = detached ? TASK_FLAG_DETACHED : 0u;
-    sched_task_init_and_schedule(tcb, slot_id, stack_addr, stack_bytes, priority,
+    sched_task_init_and_schedule(tcb, stack_addr, stack_bytes, priority,
                                  flags, entry, arg, out_id);
     arch_irq_unlock(key);
     return EOK;

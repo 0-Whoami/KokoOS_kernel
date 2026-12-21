@@ -1,11 +1,13 @@
 /**
  * @file kernel/arch/arm/armv7em/src/arch.c
- * @brief ARMv7E-M architecture HAL: PendSV, BASEPRI, atomic idle, MPU, FPU, and timer delegation.
+ * @brief ARMv7E-M architecture HAL: PendSV, BASEPRI, Thread-mode MSP idle, MPU, and FPU.
  */
 
 #include "../../../../src/sched_priv.h"
 #include <kernel/arch.h>
+#if ENABLE_TIMERS
 #include <kernel/board.h>
+#endif
 
 #if HAS_MPU
 /** @brief Cortex-M MemoryManagement fault handler for MPU stack-guard violation. */
@@ -26,7 +28,9 @@ void arch_init(void)
     /* Lowest priority for PendSV. */
     *shpr3 |= 0x00FF0000u;
 
+#if ENABLE_TIMERS
     board_timer_init();
+#endif
 
 #if HAS_FPU
     *(volatile uint32_t *)SCB_CPACR_ADDR |= (0xFu << 20);
@@ -48,22 +52,23 @@ uint32_t *arch_stack_init(void *stack_base, size_t stack_bytes,
     uintptr_t top = ((uintptr_t)stack_base + stack_bytes) & ~(uintptr_t)(ARCH_EXC_STACK_ALIGN - 1u);
     uint32_t *sp  = (uint32_t *)top;
 
-    *(--sp) = 0x01000000u;                                  /* xPSR: Thumb */
-    *(--sp) = (uint32_t)((uintptr_t)entry & ~(uintptr_t)1u);
-    *(--sp) = (uint32_t)(uintptr_t)on_exit;
-    *(--sp) = 0u;
-    *(--sp) = 0u;
-    *(--sp) = 0u;
-    *(--sp) = 0u;
-    *(--sp) = (uint32_t)(uintptr_t)arg;
+    /* Only write non-zero words; static stacks are zeroed in .bss and fresh
+     * AAPCS entry functions do not read r1-r3, r12, or r4-r11 on entry. */
+    sp[-1] = 0x01000000u;                                   /* xPSR: Thumb */
+    sp[-2] = (uint32_t)((uintptr_t)entry & ~(uintptr_t)1u); /* PC */
+#if ENABLE_TASK_EXIT
+    sp[-3] = (uint32_t)(uintptr_t)on_exit;                  /* LR */
+#else
+    (void)on_exit;
+#endif
+    sp[-8] = (uint32_t)(uintptr_t)arg;                      /* r0 */
 
 #if HAS_FPU
-    *(--sp) = 0xFFFFFFFDu;
+    sp[-9] = 0xFFFFFFFDu;                                   /* EXC_RETURN */
+    return sp - 17;
+#else
+    return sp - 16;
 #endif
-    for (int i = 0; i < 8; i++) {
-        *(--sp) = 0u;
-    }
-    return sp;
 }
 
 _Noreturn void arch_stop_scheduler(void)
@@ -73,49 +78,33 @@ _Noreturn void arch_stop_scheduler(void)
     }
 }
 
-tick_t arch_counter_read(void)
+_Noreturn void arch_idle_loop(void)
 {
-    return board_counter_read();
-}
-
-void arch_deadline_set(tick_t abs_tick)
-{
-    board_deadline_set(abs_tick);
-}
-
-void arch_deadline_disable(void)
-{
-    board_deadline_disable();
-}
-
-int arch_deadline_pending(void)
-{
-    return board_deadline_pending();
-}
-
-void arch_idle_wait(void)
-{
-    /*
-     * Atomic idle entry: hold PRIMASK=1 while dropping BASEPRI=0 so any IRQ
-     * arriving before WFI prevents sleep (WFI exits immediately on pending IRQ
-     * even under PRIMASK=1), then restore BASEPRI and re-enable PRIMASK.
-     */
-    __asm__ volatile(
-        "cpsid i\n"
-        "movs r0, #0\n"
-        "msr basepri, r0\n"
-        "dsb\n"
-        "isb\n"
-        ::: "r0", "memory");
-    if (!arch_deadline_pending()) {
-        __asm__ volatile("wfi" ::: "memory");
+    for (;;) {
+#if ENABLE_HOOKS
+        if (sched_ready_mask == 0u) {
+            sched_idle_enter_hook();
+        }
+#endif
+#if ENABLE_TIMERS
+        uint32_t key = arch_irq_lock();
+        sched_idle_sync_locked();
+        arch_irq_unlock(key);
+#endif
+        __asm__ volatile("cpsid i\n" ::: "memory");
+        if (!sched_has_ready_or_pending_irq()) {
+            __asm__ volatile("dsb\nwfi\nisb\n" ::: "memory");
+        }
+        __asm__ volatile("cpsie i\n" ::: "memory");
+#if ENABLE_HOOKS
+        sched_idle_exit_hook();
+#endif
+        if (sched_ready_mask != 0u) {
+            uint32_t rkey = arch_irq_lock();
+            sched_reschedule_locked();
+            arch_irq_unlock(rkey);
+        }
     }
-    __asm__ volatile(
-        "msr basepri, %0\n"
-        "cpsie i\n"
-        "isb\n"
-        :: "r"((uint32_t)KERNEL_IRQ_PRIO)
-        : "memory");
 }
 
 #if HAS_MPU

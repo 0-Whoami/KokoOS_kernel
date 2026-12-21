@@ -84,11 +84,18 @@ BENCH_BIN         := $(OUT_DIR)/bench_kernel
 BUILD_DEBUG           := $(if $(filter debug,$(BUILD)),1,0)
 ENABLE_RUNTIME_CHECKS ?= $(if $(filter debug,$(BUILD)),1,0)
 ENABLE_SYNC           := $(if $(filter sync,$(KERNEL_MODULES)),1,0)
-ENABLE_DYN_TASK    := $(if $(filter dyn_task,$(KERNEL_MODULES)),1,0)
-MAX_DYNAMIC_TASKS  ?= $(if $(filter 1,$(ENABLE_DYN_TASK)),4,0)
-ENABLE_TASK_JOIN   := $(if $(filter join,$(KERNEL_MODULES)),1,0)
-ENABLE_TASK_ERRNO  := $(if $(filter task_errno,$(KERNEL_MODULES)),1,0)
-ENABLE_STACK_GUARD := $(if $(filter stack_guard,$(KERNEL_MODULES)),1,0)
+ENABLE_DYN_TASK       := $(if $(filter dyn_task,$(KERNEL_MODULES)),1,0)
+MAX_DYNAMIC_TASKS     ?= $(if $(filter 1,$(ENABLE_DYN_TASK)),4,0)
+ENABLE_TASK_JOIN      := $(if $(filter join,$(KERNEL_MODULES)),1,0)
+ENABLE_TASK_ERRNO     := $(if $(filter task_errno,$(KERNEL_MODULES)),1,0)
+ENABLE_STACK_GUARD    := $(if $(filter stack_guard,$(KERNEL_MODULES)),1,0)
+ENABLE_PI             ?= 0
+ENABLE_RR             ?= 0
+ENABLE_TIMERS         ?= 1
+ENABLE_CONDVAR        ?= $(ENABLE_SYNC)
+ENABLE_EVENT          ?= 1
+ENABLE_TASK_EXIT      ?= $(if $(filter 1,$(ENABLE_TASK_JOIN) $(ENABLE_APP_SPAWN) $(ENABLE_DYN_TASK)),1,0)
+UNIQUE_PRIORITIES     ?= $(if $(filter 1,$(ENABLE_PI) $(ENABLE_RR) $(ENABLE_APP_SPAWN) $(ENABLE_DYN_TASK)),0,1)
 
 CSTD      ?= -std=c2x
 OPT_LEVEL ?= $(if $(filter host,$(CPU_ARCH)),-O2,-Os)
@@ -116,7 +123,14 @@ MOD_FLAG_DEFS := \
 	-DMAX_DYNAMIC_TASKS=$(MAX_DYNAMIC_TASKS) \
 	-DENABLE_TASK_JOIN=$(ENABLE_TASK_JOIN) \
 	-DENABLE_TASK_ERRNO=$(ENABLE_TASK_ERRNO) \
-	-DENABLE_STACK_GUARD=$(ENABLE_STACK_GUARD)
+	-DENABLE_STACK_GUARD=$(ENABLE_STACK_GUARD) \
+	-DENABLE_PI=$(ENABLE_PI) \
+	-DENABLE_RR=$(ENABLE_RR) \
+	-DENABLE_TIMERS=$(ENABLE_TIMERS) \
+	-DENABLE_CONDVAR=$(ENABLE_CONDVAR) \
+	-DENABLE_EVENT=$(ENABLE_EVENT) \
+	-DENABLE_TASK_EXIT=$(ENABLE_TASK_EXIT) \
+	-DUNIQUE_PRIORITIES=$(UNIQUE_PRIORITIES)
 
 # Only compile selected module .c files (unselected modules are never compiled)
 SELECTED_MOD_SRCS := $(foreach m,$(KERNEL_MODULES),$(KERNEL_MOD_SRC_$(m)))
@@ -143,6 +157,8 @@ KCFG_KEYS := \
 	MAX_TASKS MAX_PRIORITIES DEFAULT_STACK_SIZE IDLE_STACK_SIZE \
 	RR_SLICE_US ENABLE_SYNC ENABLE_DYN_TASK MAX_DYNAMIC_TASKS \
 	ENABLE_TASK_JOIN ENABLE_TASK_ERRNO ENABLE_STACK_GUARD \
+	ENABLE_PI ENABLE_RR ENABLE_TIMERS ENABLE_CONDVAR ENABLE_EVENT \
+	ENABLE_TASK_EXIT UNIQUE_PRIORITIES \
 	HAS_FPU HAS_MPU KERNEL_IRQ_PRIO
 KCFG_SIG := $(strip $(foreach k,$(KCFG_KEYS),$(k)=$($(k))))
 KBUILD_SIG := $(TARGET)|$(BUILD)|$(TOOLCHAIN)|$(KCFG_SIG)|$(ENABLE_LTO)|$(KERNEL_MODULES)|CC=$(CC)|CC_VERSION=$(shell $(CC) --version 2>/dev/null | sed -n '1p')|AS=$(AS)|AR=$(AR)|CFLAGS=$(CFLAGS)|HAL_CFLAGS=$(HAL_CFLAGS)|ASFLAGS=$(ASFLAGS)|LDFLAGS=$(LDFLAGS)
@@ -198,10 +214,11 @@ $(KERNEL_LIB): $(OBJS)
 
 ifeq ($(TARGET),host)
 TEST_MODULES := sync dyn_task join task_errno stack_guard
+TEST_FLAGS   := ENABLE_PI=1 ENABLE_RR=1 ENABLE_TIMERS=1 ENABLE_CONDVAR=1 ENABLE_EVENT=1 ENABLE_TASK_EXIT=1 UNIQUE_PRIORITIES=0
 
 test:
 	@$(MAKE) --no-print-directory TARGET=host BUILD=$(BUILD) TOOLCHAIN=$(TOOLCHAIN) KERNEL_MODULES="" OUT_DIR=$(OUT_DIR)/core-only $(OUT_DIR)/core-only/libkernel.a
-	@$(MAKE) --no-print-directory TARGET=host BUILD=$(BUILD) TOOLCHAIN=$(TOOLCHAIN) KERNEL_MODULES="$(TEST_MODULES)" OUT_DIR=$(OUT_DIR) run-test
+	@$(MAKE) --no-print-directory TARGET=host BUILD=$(BUILD) TOOLCHAIN=$(TOOLCHAIN) KERNEL_MODULES="$(TEST_MODULES)" $(TEST_FLAGS) OUT_DIR=$(OUT_DIR) run-test
 
 .PHONY: run-test
 run-test: $(KERNEL_LIB) $(KERNEL_CONFIG_INC)/config.h tests/tcbs.ld
@@ -211,7 +228,7 @@ run-test: $(KERNEL_LIB) $(KERNEL_CONFIG_INC)/config.h tests/tcbs.ld
 	@./$(TEST_BIN)
 
 bench:
-	@$(MAKE) --no-print-directory TARGET=host BUILD=release TOOLCHAIN=$(TOOLCHAIN) KERNEL_MODULES="$(TEST_MODULES)" OUT_DIR=$(OUT_DIR) run-bench
+	@$(MAKE) --no-print-directory TARGET=host BUILD=release TOOLCHAIN=$(TOOLCHAIN) KERNEL_MODULES="$(TEST_MODULES)" $(TEST_FLAGS) OUT_DIR=$(OUT_DIR) run-bench
 
 .PHONY: run-bench
 run-bench: $(KERNEL_LIB) $(KERNEL_CONFIG_INC)/config.h tests/tcbs.ld

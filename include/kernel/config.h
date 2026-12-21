@@ -8,16 +8,54 @@
 
 #include <config.h>
 
-/* --- Derived compile-time configuration flags (never set independently) --- */
+/* --- Derived compile-time configuration flags --- */
 
 /** @brief Enables Linux host test-port simulation (`1` = host, `0` = embedded target). */
 #define TARGET_HOST (!TARGET_ARMV7EM)
 
-/** @brief Enables (`1`) condition variables (`cond_*`) when `ENABLE_SYNC == 1`. */
-#define ENABLE_CONDVAR ENABLE_SYNC
+/** @brief Enables (`1`) priority inheritance on mutexes (`0` disables). */
+#ifndef ENABLE_PI
+#define ENABLE_PI 0
+#endif
 
-/** @brief Enables (`1`) nested priority inheritance across held mutexes (`0` disables). */
-#define MUTEX_PRIORITY_INHERIT ENABLE_SYNC
+/** @brief Enables (`1`) round-robin time-slicing among equal-priority peers (`0` disables). */
+#ifndef ENABLE_RR
+#define ENABLE_RR 0
+#endif
+
+/** @brief Enables (`1`) tickless deadline queue, timers, and sleep APIs (`0` disables). */
+#ifndef ENABLE_TIMERS
+#define ENABLE_TIMERS 1
+#endif
+
+/** @brief Enables (`1`) condition variables (`cond_*`) when `ENABLE_SYNC == 1`. */
+#ifndef ENABLE_CONDVAR
+#define ENABLE_CONDVAR ENABLE_SYNC
+#endif
+
+/** @brief Enables (`1`) kernel blocking 32-bit event flag groups (`event_t`). */
+#ifndef ENABLE_EVENT
+#define ENABLE_EVENT 1
+#endif
+
+/** @brief Enables (`1`) `task_exit()` and exit trampoline setup in `arch_stack_init()`. */
+#ifndef ENABLE_TASK_EXIT
+#if ENABLE_TASK_JOIN || ENABLE_DYN_TASK || (defined(ENABLE_APP_SPAWN) && ENABLE_APP_SPAWN)
+#define ENABLE_TASK_EXIT 1
+#else
+#define ENABLE_TASK_EXIT 0
+#endif
+#endif
+
+/** @brief Enables (`1`) unique-priority static-rank scheduler profile (`Profile S`). */
+#ifndef UNIQUE_PRIORITIES
+#define UNIQUE_PRIORITIES 0
+#endif
+
+/** @brief Enables (`1`) optional idle enter/exit hooks (`sched_set_idle_hooks`). */
+#ifndef ENABLE_HOOKS
+#define ENABLE_HOOKS 0
+#endif
 
 /* --- Separate architecture and board alignment constants (never conflated) --- */
 #if TARGET_HOST

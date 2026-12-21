@@ -14,12 +14,14 @@
 extern "C" {
 #endif
 
+#if ENABLE_EVENT
+
 /**
- * @brief Blocking 32-bit event flag group using a single 2-byte wait queue.
+ * @brief Blocking 32-bit event flag group using a single 1-byte wait queue.
  */
 typedef struct event {
     uint32_t bits; /**< Current bitmask of posted event flags. */
-    waitq_t  wq;   /**< FIFO queue of tasks blocked waiting on flags. */
+    waitq_t  wq;   /**< Circular FIFO queue of tasks blocked waiting on flags. */
 } event_t;
 
 #ifdef __cplusplus
@@ -89,8 +91,8 @@ static inline uint32_t event_get(const event_t *ev)
 /**
  * @brief Blocks the current task until any bit in `mask` is set, then clears and returns matched bits.
  *
- * Blocks on the scheduler wait queue under a single critical section so the idle
- * task can enter CPU sleep without livelock.
+ * Blocks on the scheduler wait queue under a single critical section so the CPU
+ * can enter sleep without livelock.
  *
  * @param[in,out] ev   Target event group.
  * @param[in]     mask Non-zero bitmask of flags to await.
@@ -106,6 +108,8 @@ uint32_t event_wait_any(event_t *ev, uint32_t mask) KERNEL_NONNULL(1);
  * @return `mask` once all bits were observed set and cleared (0 if `ev == NULL` or `mask == 0`).
  */
 uint32_t event_wait_all(event_t *ev, uint32_t mask) KERNEL_NONNULL(1);
+
+#endif /* ENABLE_EVENT */
 
 #ifdef __cplusplus
 }

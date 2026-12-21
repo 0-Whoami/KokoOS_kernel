@@ -39,12 +39,12 @@ uint32_t *arch_stack_init(void *stack_base, size_t stack_bytes,
                           void (*on_exit)(void *));
 
 /**
- * @brief Starts execution of the first scheduled task.
+ * @brief Starts execution of the first scheduled task (or enters idle when `first_sp == NULL`).
  *
  * Implemented by the port (`kernel/arch/<family>/<isa>/src/`).
  *
- * @param[in] first_sp Stack pointer returned by arch_stack_init() for the initial task.
- * @pre arch_init() has completed and `first_sp` points to a valid initialized context.
+ * @param[in] first_sp Stack pointer returned by arch_stack_init(), or `NULL` for idle on ARM.
+ * @pre arch_init() has completed.
  */
 void arch_start_first_task(uint32_t *first_sp);
 
@@ -90,6 +90,7 @@ uint32_t arch_irq_lock(void);
 void arch_irq_unlock(uint32_t key);
 #endif /* !ARCH_HAS_INLINE_FASTPATH */
 
+#if ENABLE_TIMERS && !defined(ARCH_HAS_INLINE_TIMERS)
 /**
  * @brief Reads the monotonic counter in ticks since arch_init().
  *
@@ -131,18 +132,24 @@ void arch_deadline_disable(void);
  * @pre Caller holds arch_irq_lock().
  */
 int arch_deadline_pending(void);
+#endif /* ENABLE_TIMERS && !ARCH_HAS_INLINE_TIMERS */
 
+#if TARGET_HOST
 /**
  * @brief Atomically enables/unmasks interrupts and waits for the next wakeup event.
  *
- * Implemented by the port (`kernel/arch/<family>/<isa>/src/`).
- * Replaces `arch_irq_unlock(irq_key)` + WFI with an atomic sequence so no interrupt
- * between unlocking and entering sleep can be lost.
+ * Implemented by the host port (`kernel/arch/host/src/`).
  *
  * @pre Caller holds arch_irq_lock() at nesting depth 1 (idle task).
  * @post Returns with arch_irq_lock() held at the same depth.
  */
 void arch_idle_wait(void);
+#else
+/**
+ * @brief Thread-mode MSP idle loop executed when no task is runnable on ARMv7E-M.
+ */
+_Noreturn void arch_idle_loop(void);
+#endif
 
 /**
  * @brief Returns control to the host boot context or halts the CPU.
