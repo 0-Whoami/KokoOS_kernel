@@ -104,18 +104,22 @@ static int mutex_release_locked(mutex_t *m, task_t *self, int allow_resched)
 
 int mutex_init(mutex_t *m)
 {
+#if ENABLE_RUNTIME_CHECKS
     if (!m) {
         return -EINVAL;
     }
+#endif
     *m = (mutex_t){ 0 };
     return EOK;
 }
 
 int mutex_destroy(mutex_t *m)
 {
+#if ENABLE_RUNTIME_CHECKS
     if (!m) {
         return -EINVAL;
     }
+#endif
     uint32_t key = arch_irq_lock();
     int      rc  = m->locked ? -EBUSY : EOK;
     arch_irq_unlock(key);
@@ -124,9 +128,11 @@ int mutex_destroy(mutex_t *m)
 
 int mutex_lock(mutex_t *m)
 {
+#if ENABLE_RUNTIME_CHECKS
     if (!m) {
         return -EINVAL;
     }
+#endif
 
     uint32_t key  = arch_irq_lock();
     task_t  *self = sched_current();
@@ -148,9 +154,11 @@ int mutex_lock(mutex_t *m)
 
 int mutex_trylock(mutex_t *m)
 {
+#if ENABLE_RUNTIME_CHECKS
     if (!m) {
         return -EINVAL;
     }
+#endif
     uint32_t key = arch_irq_lock();
     if (m->locked) {
         arch_irq_unlock(key);
@@ -163,9 +171,11 @@ int mutex_trylock(mutex_t *m)
 
 int mutex_unlock(mutex_t *m)
 {
+#if ENABLE_RUNTIME_CHECKS
     if (!m) {
         return -EINVAL;
     }
+#endif
     uint32_t key = arch_irq_lock();
     int      rc  = mutex_release_locked(m, sched_current(), 1);
     arch_irq_unlock(key);
@@ -175,18 +185,22 @@ int mutex_unlock(mutex_t *m)
 #if ENABLE_CONDVAR
 int cond_init(cond_t *c)
 {
+#if ENABLE_RUNTIME_CHECKS
     if (!c) {
         return -EINVAL;
     }
+#endif
     waitq_init(&c->wq);
     return EOK;
 }
 
 int cond_destroy(cond_t *c)
 {
+#if ENABLE_RUNTIME_CHECKS
     if (!c) {
         return -EINVAL;
     }
+#endif
     uint32_t key = arch_irq_lock();
     int      rc  = (c->wq.head != TASK_NONE) ? -EBUSY : EOK;
     arch_irq_unlock(key);
@@ -195,9 +209,11 @@ int cond_destroy(cond_t *c)
 
 int cond_wait(cond_t *c, mutex_t *m)
 {
+#if ENABLE_RUNTIME_CHECKS
     if (!c || !m) {
         return -EINVAL;
     }
+#endif
     uint32_t key = arch_irq_lock();
     int      rc  = mutex_release_locked(m, sched_current(), 0);
     if (rc != EOK) {
@@ -210,9 +226,11 @@ int cond_wait(cond_t *c, mutex_t *m)
 
 int cond_wait_timeout_us(cond_t *c, mutex_t *m, uint64_t timeout_us)
 {
+#if ENABLE_RUNTIME_CHECKS
     if (!c || !m) {
         return -EINVAL;
     }
+#endif
     tick_t ticks = (tick_t)0;
     int    trc   = time_us_to_ticks(timeout_us, &ticks);
     if (trc != EOK) {
@@ -235,9 +253,11 @@ int cond_wait_timeout_us(cond_t *c, mutex_t *m, uint64_t timeout_us)
 
 int cond_signal(cond_t *c)
 {
+#if ENABLE_RUNTIME_CHECKS
     if (!c) {
         return -EINVAL;
     }
+#endif
     uint32_t key = arch_irq_lock();
     sched_wait_wake_one(&c->wq);
     arch_irq_unlock(key);
@@ -246,9 +266,11 @@ int cond_signal(cond_t *c)
 
 int cond_broadcast(cond_t *c)
 {
+#if ENABLE_RUNTIME_CHECKS
     if (!c) {
         return -EINVAL;
     }
+#endif
     uint32_t key = arch_irq_lock();
     sched_wait_wake_all(&c->wq);
     arch_irq_unlock(key);

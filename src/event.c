@@ -9,7 +9,12 @@
 
 void event_set(event_t *ev, uint32_t mask)
 {
-    if (!ev || mask == 0u) {
+#if ENABLE_RUNTIME_CHECKS
+    if (!ev) {
+        return;
+    }
+#endif
+    if (mask == 0u) {
         return;
     }
     uint32_t key = arch_irq_lock();
@@ -20,7 +25,12 @@ void event_set(event_t *ev, uint32_t mask)
 
 void event_clear(event_t *ev, uint32_t mask)
 {
-    if (!ev || mask == 0u) {
+#if ENABLE_RUNTIME_CHECKS
+    if (!ev) {
+        return;
+    }
+#endif
+    if (mask == 0u) {
         return;
     }
     uint32_t key = arch_irq_lock();
@@ -30,7 +40,12 @@ void event_clear(event_t *ev, uint32_t mask)
 
 uint32_t event_wait_any(event_t *ev, uint32_t mask)
 {
-    if (!ev || mask == 0u) {
+#if ENABLE_RUNTIME_CHECKS
+    if (!ev) {
+        return 0u;
+    }
+#endif
+    if (mask == 0u) {
         return 0u;
     }
     uint32_t key = arch_irq_lock();
@@ -46,7 +61,12 @@ uint32_t event_wait_any(event_t *ev, uint32_t mask)
 
 uint32_t event_wait_all(event_t *ev, uint32_t mask)
 {
-    if (!ev || mask == 0u) {
+#if ENABLE_RUNTIME_CHECKS
+    if (!ev) {
+        return 0u;
+    }
+#endif
+    if (mask == 0u) {
         return 0u;
     }
     uint32_t key = arch_irq_lock();

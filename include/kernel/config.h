@@ -46,6 +46,18 @@
 #define TASK_STACK_ALIGN 8u
 #endif
 
+/** @brief Enables (`1`) redundant defensive pointer/bounds/alignment checks on hot paths. */
+#ifndef ENABLE_RUNTIME_CHECKS
+#define ENABLE_RUNTIME_CHECKS BUILD_DEBUG
+#endif
+
+/** @brief Marks listed 1-based pointer parameters as non-null when runtime checks are disabled. */
+#if !ENABLE_RUNTIME_CHECKS && (defined(__GNUC__) || defined(__clang__))
+#define KERNEL_NONNULL(...) __attribute__((nonnull(__VA_ARGS__)))
+#else
+#define KERNEL_NONNULL(...)
+#endif
+
 #include <kernel/config_check.h>
 
 #endif /* KERNEL_CONFIG_H */

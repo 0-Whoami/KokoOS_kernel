@@ -37,12 +37,16 @@ _Static_assert(sizeof(event_t) == 8u, "event_t must be 8 bytes");
  *
  * @param[out] ev Event group to initialize.
  */
+KERNEL_NONNULL(1)
 static inline void event_init(event_t *ev)
 {
-    if (ev) {
-        ev->bits = 0u;
-        waitq_init(&ev->wq);
+#if ENABLE_RUNTIME_CHECKS
+    if (!ev) {
+        return;
     }
+#endif
+    ev->bits = 0u;
+    waitq_init(&ev->wq);
 }
 
 /**
@@ -53,7 +57,7 @@ static inline void event_init(event_t *ev)
  * @param[in,out] ev   Target event group.
  * @param[in]     mask Bitmask of flags to set (no-op if 0 or `ev == NULL`).
  */
-void event_set(event_t *ev, uint32_t mask);
+void event_set(event_t *ev, uint32_t mask) KERNEL_NONNULL(1);
 
 /**
  * @brief Atomically clears `mask` bits in `ev`.
@@ -63,7 +67,7 @@ void event_set(event_t *ev, uint32_t mask);
  * @param[in,out] ev   Target event group.
  * @param[in]     mask Bitmask of flags to clear (no-op if `ev == NULL`).
  */
-void event_clear(event_t *ev, uint32_t mask);
+void event_clear(event_t *ev, uint32_t mask) KERNEL_NONNULL(1);
 
 /**
  * @brief Reads the current event bitmask with acquire semantics.
@@ -71,9 +75,15 @@ void event_clear(event_t *ev, uint32_t mask);
  * @param[in] ev Target event group.
  * @return Current flag bits (0 if `ev == NULL`).
  */
+KERNEL_NONNULL(1)
 static inline uint32_t event_get(const event_t *ev)
 {
-    return ev ? __atomic_load_n(&ev->bits, __ATOMIC_ACQUIRE) : 0u;
+#if ENABLE_RUNTIME_CHECKS
+    if (!ev) {
+        return 0u;
+    }
+#endif
+    return __atomic_load_n(&ev->bits, __ATOMIC_ACQUIRE);
 }
 
 /**
@@ -86,7 +96,7 @@ static inline uint32_t event_get(const event_t *ev)
  * @param[in]     mask Non-zero bitmask of flags to await.
  * @return Matched bitmask that woke the task (0 if `ev == NULL` or `mask == 0`).
  */
-uint32_t event_wait_any(event_t *ev, uint32_t mask);
+uint32_t event_wait_any(event_t *ev, uint32_t mask) KERNEL_NONNULL(1);
 
 /**
  * @brief Blocks the current task until all bits in `mask` are set, then clears and returns `mask`.
@@ -95,7 +105,7 @@ uint32_t event_wait_any(event_t *ev, uint32_t mask);
  * @param[in]     mask Non-zero bitmask of flags to await.
  * @return `mask` once all bits were observed set and cleared (0 if `ev == NULL` or `mask == 0`).
  */
-uint32_t event_wait_all(event_t *ev, uint32_t mask);
+uint32_t event_wait_all(event_t *ev, uint32_t mask) KERNEL_NONNULL(1);
 
 #ifdef __cplusplus
 }

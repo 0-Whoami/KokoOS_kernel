@@ -39,6 +39,7 @@ _Static_assert(sizeof(waitq_t) == 2u, "waitq_t must be 2 bytes");
  *
  * @param[out] wq Wait queue to initialize (non-null).
  */
+KERNEL_NONNULL(1)
 static inline void waitq_init(waitq_t *wq)
 {
     wq->head = TASK_NONE;
@@ -51,6 +52,7 @@ static inline void waitq_init(waitq_t *wq)
  * @param[in] wq Wait queue to inspect (non-null).
  * @return `true` if empty, `false` otherwise.
  */
+KERNEL_NONNULL(1)
 static inline bool waitq_empty(const waitq_t *wq)
 {
     return __atomic_load_n(&wq->head, __ATOMIC_ACQUIRE) == TASK_NONE;
@@ -62,7 +64,7 @@ static inline bool waitq_empty(const waitq_t *wq)
  * @pre Called from task context with scheduler running.
  * @param[in,out] wq Wait queue to wait on (non-null).
  */
-void waitq_wait(waitq_t *wq);
+void waitq_wait(waitq_t *wq) KERNEL_NONNULL(1);
 
 /**
  * @brief Blocks the current task on `wq` inside an already-held critical section.
@@ -73,7 +75,7 @@ void waitq_wait(waitq_t *wq);
  * @param[in,out] wq      Wait queue to wait on (non-null).
  * @param[in]     irq_key Lock key returned by critical_enter().
  */
-void waitq_wait_locked(waitq_t *wq, uint32_t irq_key);
+void waitq_wait_locked(waitq_t *wq, uint32_t irq_key) KERNEL_NONNULL(1);
 
 /**
  * @brief Blocks the current task on `wq` until woken or `abs_deadline` expires.
@@ -86,7 +88,7 @@ void waitq_wait_locked(waitq_t *wq, uint32_t irq_key);
  * @param[in]     irq_key      Lock key returned by critical_enter().
  * @return `EOK` if woken by signal, or `-ETIMEDOUT` if deadline expired.
  */
-int waitq_wait_until_locked(waitq_t *wq, tick_t abs_deadline, uint32_t irq_key);
+int waitq_wait_until_locked(waitq_t *wq, tick_t abs_deadline, uint32_t irq_key) KERNEL_NONNULL(1);
 
 /**
  * @brief Wakes at most one waiter from `wq` and reschedules if it has higher priority.
@@ -96,7 +98,7 @@ int waitq_wait_until_locked(waitq_t *wq, tick_t abs_deadline, uint32_t irq_key);
  * @param[in,out] wq Wait queue to wake from (non-null).
  * @return 1 if a task was woken, 0 if empty.
  */
-int waitq_wake_one(waitq_t *wq);
+int waitq_wake_one(waitq_t *wq) KERNEL_NONNULL(1);
 
 /**
  * @brief Wakes all waiters on `wq` and reschedules if any has higher priority.
@@ -106,7 +108,7 @@ int waitq_wake_one(waitq_t *wq);
  * @param[in,out] wq Wait queue to drain (non-null).
  * @return Number of tasks woken.
  */
-int waitq_wake_all(waitq_t *wq);
+int waitq_wake_all(waitq_t *wq) KERNEL_NONNULL(1);
 
 #ifdef __cplusplus
 }

@@ -60,7 +60,7 @@ typedef struct cond {
  * @retval EOK     Initialized.
  * @retval -EINVAL `m` is `NULL`.
  */
-int mutex_init(mutex_t *m);
+int mutex_init(mutex_t *m) KERNEL_NONNULL(1);
 
 /**
  * @brief Destroys an unlocked mutex.
@@ -70,7 +70,7 @@ int mutex_init(mutex_t *m);
  * @retval -EINVAL `m` is `NULL`.
  * @retval -EBUSY  Mutex is currently locked.
  */
-int mutex_destroy(mutex_t *m);
+int mutex_destroy(mutex_t *m) KERNEL_NONNULL(1);
 
 /**
  * @brief Acquires @p m, blocking until available (boosting owner priority if configured).
@@ -79,7 +79,7 @@ int mutex_destroy(mutex_t *m);
  * @retval EOK     Mutex acquired.
  * @retval -EINVAL `m` is `NULL`.
  */
-int mutex_lock(mutex_t *m);
+int mutex_lock(mutex_t *m) KERNEL_NONNULL(1);
 
 /**
  * @brief Attempts to acquire @p m without blocking.
@@ -89,7 +89,7 @@ int mutex_lock(mutex_t *m);
  * @retval -EINVAL `m` is `NULL`.
  * @retval -EBUSY  Mutex is already locked.
  */
-int mutex_trylock(mutex_t *m);
+int mutex_trylock(mutex_t *m) KERNEL_NONNULL(1);
 
 /**
  * @brief Releases @p m, restoring inherited priority across remaining held mutexes.
@@ -99,7 +99,7 @@ int mutex_trylock(mutex_t *m);
  * @retval -EINVAL `m` is `NULL`.
  * @retval -EPERM  Mutex is not locked by the calling task.
  */
-int mutex_unlock(mutex_t *m);
+int mutex_unlock(mutex_t *m) KERNEL_NONNULL(1);
 
 #if ENABLE_CONDVAR
 #ifdef __cplusplus
@@ -120,7 +120,7 @@ int mutex_unlock(mutex_t *m);
  * @retval EOK     Initialized.
  * @retval -EINVAL `c` is `NULL`.
  */
-int cond_init(cond_t *c);
+int cond_init(cond_t *c) KERNEL_NONNULL(1);
 
 /**
  * @brief Destroys an idle condition variable.
@@ -130,7 +130,7 @@ int cond_init(cond_t *c);
  * @retval -EINVAL `c` is `NULL`.
  * @retval -EBUSY  One or more tasks are waiting on `c`.
  */
-int cond_destroy(cond_t *c);
+int cond_destroy(cond_t *c) KERNEL_NONNULL(1);
 
 /**
  * @brief Atomically releases @p m and waits on @p c, then re-acquires @p m.
@@ -141,7 +141,7 @@ int cond_destroy(cond_t *c);
  * @retval -EINVAL `c` or `m` is `NULL`.
  * @retval -EPERM  Calling task does not own `m`.
  */
-int cond_wait(cond_t *c, mutex_t *m);
+int cond_wait(cond_t *c, mutex_t *m) KERNEL_NONNULL(1, 2);
 
 /**
  * @brief Atomically releases @p m and waits on @p c up to @p timeout_us microseconds.
@@ -155,7 +155,7 @@ int cond_wait(cond_t *c, mutex_t *m);
  * @retval -EPERM     Calling task does not own `m`.
  * @retval -EOVERFLOW `timeout_us` overflows tick conversion.
  */
-int cond_wait_timeout_us(cond_t *c, mutex_t *m, uint64_t timeout_us);
+int cond_wait_timeout_us(cond_t *c, mutex_t *m, uint64_t timeout_us) KERNEL_NONNULL(1, 2);
 
 /**
  * @brief Wakes at most one waiter blocked on @p c.
@@ -164,7 +164,7 @@ int cond_wait_timeout_us(cond_t *c, mutex_t *m, uint64_t timeout_us);
  * @retval EOK     Waiter woken (or queue empty).
  * @retval -EINVAL `c` is `NULL`.
  */
-int cond_signal(cond_t *c);
+int cond_signal(cond_t *c) KERNEL_NONNULL(1);
 
 /**
  * @brief Wakes all waiters currently blocked on @p c.
@@ -173,7 +173,7 @@ int cond_signal(cond_t *c);
  * @retval EOK     All waiters woken.
  * @retval -EINVAL `c` is `NULL`.
  */
-int cond_broadcast(cond_t *c);
+int cond_broadcast(cond_t *c) KERNEL_NONNULL(1);
 #endif /* ENABLE_CONDVAR */
 
 #endif /* ENABLE_SYNC */

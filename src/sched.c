@@ -644,17 +644,21 @@ int task_create_static(task_t *tcb, void *stack_addr, size_t stack_bytes,
                        uint8_t priority, uint8_t detached,
                        void *(*entry)(void *), void *arg, task_id_t *out_id)
 {
+#if ENABLE_RUNTIME_CHECKS
     if (!tcb || !stack_addr || stack_bytes < 512u || !entry || priority >= IDLE_PRIORITY ||
         (((uintptr_t)stack_addr & (TASK_STACK_ALIGN - 1u)) != 0u)) {
         return -EINVAL;
     }
+#endif
 
     KERNEL_ASSERT((uintptr_t)tcb > (uintptr_t)__start_tcbs &&
                   (uintptr_t)tcb < (uintptr_t)__stop_tcbs);
+#if ENABLE_RUNTIME_CHECKS
     if ((uintptr_t)tcb <= (uintptr_t)__start_tcbs ||
         (uintptr_t)tcb >= (uintptr_t)__stop_tcbs) {
         return -EINVAL;
     }
+#endif
 
     uint32_t key = arch_irq_lock();
     if (tcb->state != TASK_UNUSED) {
@@ -746,9 +750,11 @@ static inline int us_to_ticks_u64(uint64_t us, uint64_t *out_ticks)
 
 int time_us_to_ticks(uint64_t us, tick_t *out_ticks)
 {
+#if ENABLE_RUNTIME_CHECKS
     if (!out_ticks) {
         return -EINVAL;
     }
+#endif
     uint64_t ticks = 0ULL;
     int      rc    = us_to_ticks_u64(us, &ticks);
     if (rc != EOK || ticks > (uint64_t)TICK_MAX_DELAY) {
@@ -949,7 +955,12 @@ int waitq_wake_all(waitq_t *wq)
 
 void sched_set_priority(task_t *task, uint8_t priority)
 {
-    if (!task || task == &sched_idle_task || task->priority == priority || priority >= IDLE_PRIORITY) {
+#if ENABLE_RUNTIME_CHECKS
+    if (!task || priority >= IDLE_PRIORITY) {
+        return;
+    }
+#endif
+    if (task == &sched_idle_task || task->priority == priority) {
         return;
     }
     if (task->state == TASK_READY) {

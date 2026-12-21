@@ -16,6 +16,8 @@ _Static_assert((TARGET_HOST + TARGET_ARMV7EM) == 1,
                "Exactly one target architecture must be active");
 _Static_assert(BUILD_DEBUG == 0 || BUILD_DEBUG == 1,
                "BUILD_DEBUG must be 0 or 1");
+_Static_assert(ENABLE_RUNTIME_CHECKS == 0 || ENABLE_RUNTIME_CHECKS == 1,
+               "ENABLE_RUNTIME_CHECKS must be 0 or 1");
 _Static_assert(!(HAS_MPU && TARGET_HOST),
                "HAS_MPU is not supported on TARGET_HOST");
 _Static_assert(HAS_FPU == 0 || HAS_FPU == 1, "HAS_FPU must be 0 or 1");

@@ -39,15 +39,15 @@ static inline task_t *sched_current(void)
 
 task_t *sched_task(uint8_t id);
 
-void sched_wait_enqueue(waitq_t *wq, uint32_t irq_key);
+void sched_wait_enqueue(waitq_t *wq, uint32_t irq_key) KERNEL_NONNULL(1);
 int  sched_wait_enqueue_until_now(waitq_t *wq, tick_t now,
-                                  tick_t abs_deadline, uint32_t irq_key);
-int  sched_wait_enqueue_until(waitq_t *wq, tick_t abs_deadline, uint32_t irq_key);
-int  sched_wait_wake_one_nosched(waitq_t *wq);
-int  sched_wait_wake_one(waitq_t *wq);
-int  sched_wait_wake_all(waitq_t *wq);
+                                  tick_t abs_deadline, uint32_t irq_key) KERNEL_NONNULL(1);
+int  sched_wait_enqueue_until(waitq_t *wq, tick_t abs_deadline, uint32_t irq_key) KERNEL_NONNULL(1);
+int  sched_wait_wake_one_nosched(waitq_t *wq) KERNEL_NONNULL(1);
+int  sched_wait_wake_one(waitq_t *wq) KERNEL_NONNULL(1);
+int  sched_wait_wake_all(waitq_t *wq) KERNEL_NONNULL(1);
 
-void      sched_set_priority(task_t *task, uint8_t priority);
+void      sched_set_priority(task_t *task, uint8_t priority) KERNEL_NONNULL(1);
 void      sched_timer_isr(void);
 uint32_t *sched_prepare_next_task(uint32_t *current_sp);
 
