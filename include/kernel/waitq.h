@@ -95,7 +95,7 @@ static inline void wait1_init(wait1_t *w)
  * @return `true` if empty, `false` otherwise.
  */
 KERNEL_NONNULL(1)
-static inline bool wait1_empty(const wait1_t *w)
+static inline __attribute__((always_inline)) bool wait1_empty(const wait1_t *w)
 {
 #if ARCH_SMP
     return __atomic_load_n(&w->waiter, __ATOMIC_ACQUIRE) == TASK_NONE;

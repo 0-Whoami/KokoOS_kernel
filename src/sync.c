@@ -128,7 +128,7 @@ int mutex_destroy(mutex_t *m)
     return rc;
 }
 
-int mutex_lock_slow(mutex_t *m)
+__attribute__((noinline)) int mutex_lock_slow(mutex_t *m)
 {
 #if ENABLE_RUNTIME_CHECKS
     if (!m) {
@@ -183,7 +183,7 @@ int mutex_trylock(mutex_t *m)
     return EOK;
 }
 
-int mutex_unlock_slow(mutex_t *m)
+__attribute__((noinline)) int mutex_unlock_slow(mutex_t *m)
 {
 #if ENABLE_RUNTIME_CHECKS
     if (!m) {
