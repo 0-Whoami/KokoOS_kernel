@@ -11,7 +11,7 @@
 /* --- Derived compile-time configuration flags --- */
 
 /** @brief Enables Linux host test-port simulation (`1` = host, `0` = embedded target). */
-#define TARGET_HOST (!TARGET_ARMV7EM)
+#define TARGET_HOST (!TARGET_ARMV7EM && !TARGET_ARMV6M)
 
 /** @brief Enables (`1`) priority inheritance on mutexes (`0` disables). */
 #ifndef ENABLE_PI

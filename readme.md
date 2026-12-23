@@ -48,10 +48,13 @@ It builds standalone via `kernel/Makefile` (`make -C kernel test`, `make -C kern
 | `kernel/arch/arm/armv7em/src/arch.c` | ARMv7E-M HAL: `BASEPRI` lock, atomic `WFI`, FPU, MPU stack guard |
 | `kernel/arch/arm/armv7em/src/context.S` | ARMv7E-M `arch_start_first_task` and single-base `sched_ctx` `PendSV_Handler` |
 | `kernel/arch/arm/armv7em/include/arch_inline.h` | Inline `arch_irq_lock()`, `arch_irq_unlock()`, `arch_yield()`, `arch_switch_context()` |
+| `kernel/arch/arm/armv6m/src/arch.c` | ARMv6-M HAL (Cortex-M0/M0+): `PRIMASK` lock, atomic `WFI`, software stack guard |
+| `kernel/arch/arm/armv6m/src/context.S` | ARMv6-M Thumb-1 `arch_start_first_task` and single-base `sched_ctx` `PendSV_Handler` |
+| `kernel/arch/arm/armv6m/include/arch_inline.h` | Inline `PRIMASK`-based `arch_irq_lock()`, `arch_irq_unlock()`, `arch_yield()`, `arch_switch_context()` |
 
 ## `CONFIG_KEYS`
 
-`KERNEL_KEYS`: `TARGET_ARMV7EM`, `BUILD_DEBUG`, `ENABLE_RUNTIME_CHECKS`, `ENABLE_SYNC`, `ENABLE_DYN_TASK`, `MAX_DYNAMIC_TASKS`, `ENABLE_TASK_JOIN`, `ENABLE_TASK_ERRNO`, `ENABLE_STACK_GUARD`, `RR_SLICE_US`, `ENABLE_PI`, `ENABLE_RR`, `ENABLE_TIMERS`, `ENABLE_CONDVAR`, `ENABLE_EVENT`, `ENABLE_TASK_EXIT`, `UNIQUE_PRIORITIES`.
+`KERNEL_KEYS`: `TARGET_ARMV7EM`, `TARGET_ARMV6M`, `BUILD_DEBUG`, `ENABLE_RUNTIME_CHECKS`, `ENABLE_SYNC`, `ENABLE_DYN_TASK`, `MAX_DYNAMIC_TASKS`, `ENABLE_TASK_JOIN`, `ENABLE_TASK_ERRNO`, `ENABLE_STACK_GUARD`, `RR_SLICE_US`, `ENABLE_PI`, `ENABLE_RR`, `ENABLE_TIMERS`, `ENABLE_CONDVAR`, `ENABLE_EVENT`, `ENABLE_TASK_EXIT`, `UNIQUE_PRIORITIES`.
 
 ## Build and Test
 

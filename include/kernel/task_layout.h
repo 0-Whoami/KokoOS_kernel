@@ -89,14 +89,14 @@ typedef struct task {
 #ifdef __cplusplus
 static_assert((sizeof(task_t) % alignof(task_t)) == 0u,
               "task_t size must be a multiple of its alignment");
-#if TARGET_ARMV7EM && UNIQUE_PRIORITIES && !ENABLE_TIMERS && !ENABLE_PI && \
+#if (TARGET_ARMV7EM || TARGET_ARMV6M) && UNIQUE_PRIORITIES && !ENABLE_TIMERS && !ENABLE_PI && \
     !ENABLE_TASK_JOIN && !ENABLE_TASK_ERRNO && !ENABLE_STACK_GUARD && !HAS_MPU
 static_assert(sizeof(task_t) == 8u, "Minimal Profile S task_t must be 8 bytes");
 #endif
 #else
 _Static_assert((sizeof(task_t) % _Alignof(task_t)) == 0u,
                "task_t size must be a multiple of its alignment");
-#if TARGET_ARMV7EM && UNIQUE_PRIORITIES && !ENABLE_TIMERS && !ENABLE_PI && \
+#if (TARGET_ARMV7EM || TARGET_ARMV6M) && UNIQUE_PRIORITIES && !ENABLE_TIMERS && !ENABLE_PI && \
     !ENABLE_TASK_JOIN && !ENABLE_TASK_ERRNO && !ENABLE_STACK_GUARD && !HAS_MPU
 _Static_assert(sizeof(task_t) == 8u, "Minimal Profile S task_t must be 8 bytes");
 #endif
