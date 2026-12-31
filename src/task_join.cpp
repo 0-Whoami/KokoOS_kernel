@@ -6,8 +6,6 @@
 #include "sched_priv.h"
 #include <kernel/arch.h>
 
-#if ENABLE_TASK_JOIN
-
 /**
  * @brief Wakes a blocked task waiting in task_join() on @p task, if present.
  */
@@ -36,15 +34,9 @@ void sched_join_on_exit(task_t *self, void *exit_value)
 
 int task_join(task_id_t id, void **out_value)
 {
-#if TARGET_HOST
-    if (id == 0u || (size_t)id >= sched_tcb_count()) {
+    if (!sched_port_has_joinable_id(id)) {
         return -EINVAL;
     }
-#else
-    if (id == 0u || (size_t)id > sched_tcb_count()) {
-        return -EINVAL;
-    }
-#endif
 
     uint32_t key    = arch_irq_lock();
     task_t  *target = sched_tcb((uint8_t)id);
@@ -74,15 +66,9 @@ int task_join(task_id_t id, void **out_value)
 
 int task_detach(task_id_t id)
 {
-#if TARGET_HOST
-    if (id == 0u || (size_t)id >= sched_tcb_count()) {
+    if (!sched_port_has_joinable_id(id)) {
         return -EINVAL;
     }
-#else
-    if (id == 0u || (size_t)id > sched_tcb_count()) {
-        return -EINVAL;
-    }
-#endif
 
     uint32_t key    = arch_irq_lock();
     task_t  *target = sched_tcb((uint8_t)id);
@@ -103,5 +89,3 @@ int task_detach(task_id_t id)
     arch_irq_unlock(key);
     return EOK;
 }
-
-#endif /* ENABLE_TASK_JOIN */

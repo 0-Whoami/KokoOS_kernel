@@ -21,8 +21,8 @@ extern "C" {
 #define TASK_ALIGNOF_(t)         alignof(t)
 #define TASK_STATIC_ASSERT_(c, m) static_assert((c), m)
 #else
-#define TASK_ALIGNOF_(t)         _Alignof(t)
-#define TASK_STATIC_ASSERT_(c, m) _Static_assert((c), m)
+#define TASK_ALIGNOF_(t)         KERNEL_ALIGNOF(t)
+#define TASK_STATIC_ASSERT_(c, m) KERNEL_STATIC_ASSERT((c), m)
 #endif
 
 /**
@@ -97,7 +97,7 @@ int task_create(task_id_t *out_id, void *stack_addr, size_t stack_bytes,
 #ifdef __cplusplus
 [[noreturn]] void task_exit(void *exit_value);
 #else
-_Noreturn void task_exit(void *exit_value);
+KERNEL_NORETURN void task_exit(void *exit_value);
 #endif
 
 /**

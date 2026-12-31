@@ -42,9 +42,9 @@ typedef enum {
 /**
  * @brief Kernel Task Control Block (TCB) representing one scheduled task.
  *
- * Fields are ordered by descending natural alignment and feature-gated so minimal
- * 32-bit ARM Profile S configurations pack down to 8 bytes. Task IDs are derived
- * directly from pointer offset relative to `__start_tcbs` (no stored `id` field).
+ * Fields are ordered by descending natural alignment and feature-gated.
+ * Task IDs are derived directly from pointer offset relative to `__start_tcbs`
+ * (no stored `id` field).
  */
 typedef struct task {
     uint32_t     *stack_ptr;     /**< Saved stack pointer (must remain at offset 0). */
@@ -66,17 +66,13 @@ typedef struct task {
 #if ENABLE_TASK_ERRNO
     int           task_errno;    /**< Per-task error slot when `ENABLE_TASK_ERRNO != 0`. */
 #endif
-#if !UNIQUE_PRIORITIES
     uint8_t       priority;      /**< Current effective priority (`0` = highest). */
-#endif
 #if ENABLE_PI
     uint8_t       base_priority; /**< Base priority before any mutex priority inheritance boost. */
 #endif
     uint8_t       state;         /**< Current lifecycle state (`task_state_t`). */
     uint8_t       flags;         /**< Internal flags (detached, static, timed, timedout). */
-#if !UNIQUE_PRIORITIES || ENABLE_SYNC || ENABLE_EVENT
     uint8_t       next;          /**< Next task index in circular ready or wait queue (`TASK_NONE` if none). */
-#endif
 #if ENABLE_TIMERS
     uint8_t       timer_next;    /**< Next task index in deadline queue (`TASK_NONE` if none). */
     uint8_t       timer_prev;    /**< Previous task index in deadline queue (`TASK_NONE` if none). */
@@ -89,17 +85,9 @@ typedef struct task {
 #ifdef __cplusplus
 static_assert((sizeof(task_t) % alignof(task_t)) == 0u,
               "task_t size must be a multiple of its alignment");
-#if (TARGET_ARMV7EM || TARGET_ARMV6M) && UNIQUE_PRIORITIES && !ENABLE_TIMERS && !ENABLE_PI && \
-    !ENABLE_TASK_JOIN && !ENABLE_TASK_ERRNO && !ENABLE_STACK_GUARD && !HAS_MPU
-static_assert(sizeof(task_t) == 8u, "Minimal Profile S task_t must be 8 bytes");
-#endif
 #else
-_Static_assert((sizeof(task_t) % _Alignof(task_t)) == 0u,
+KERNEL_STATIC_ASSERT((sizeof(task_t) % KERNEL_ALIGNOF(task_t)) == 0u,
                "task_t size must be a multiple of its alignment");
-#if (TARGET_ARMV7EM || TARGET_ARMV6M) && UNIQUE_PRIORITIES && !ENABLE_TIMERS && !ENABLE_PI && \
-    !ENABLE_TASK_JOIN && !ENABLE_TASK_ERRNO && !ENABLE_STACK_GUARD && !HAS_MPU
-_Static_assert(sizeof(task_t) == 8u, "Minimal Profile S task_t must be 8 bytes");
-#endif
 #endif
 
 #ifdef __cplusplus

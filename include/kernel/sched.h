@@ -12,6 +12,10 @@
 #include <kernel/time.h>
 #include <kernel/waitq.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /** @brief Sentinel `sched_ctx.pending` value requesting Thread-mode MSP idle on ARMv7E-M. */
 #define SCHED_IDLE_TOKEN ((task_t *)1u)
 
@@ -24,16 +28,31 @@ typedef struct sched_ctx {
 /** @brief Active scheduler execution context. */
 extern sched_ctx_t sched_ctx;
 
-#if ENABLE_HOOKS
-/** @brief Idle hook callback type invoked outside kernel IRQ lock around idle sleep. */
-typedef void (*sched_idle_hook_t)(void);
-void sched_set_idle_hooks(sched_idle_hook_t on_enter, sched_idle_hook_t on_exit);
-#endif
+/**
+ * @brief Overridable hook called outside the kernel IRQ lock before entering idle sleep.
+ *
+ * Defaults to a weak no-op. Override with a strong definition (for example,
+ * in `os/src/apps.c` when `ENABLE_HOOKS == 1`) to run power-management callbacks.
+ */
+void sched_idle_enter_hook(void);
+
+/**
+ * @brief Overridable hook called outside the kernel IRQ lock after waking from idle sleep.
+ *
+ * Defaults to a weak no-op. Override with a strong definition to resume from idle.
+ */
+void sched_idle_exit_hook(void);
 
 #if ENABLE_STACK_GUARD
-/** @brief Stack-overflow fault callback type invoked with interrupts masked. */
-typedef void (*sched_overflow_hook_t)(task_t *task);
-void sched_set_overflow_handler(sched_overflow_hook_t handler);
+/**
+ * @brief Overridable stack-overflow fault hook invoked with interrupts masked.
+ *
+ * Defaults to calling `sched_port_stack_fault()` (halt/trap). Override with a
+ * strong definition to log or handle stack canary / MPU guard violations.
+ *
+ * @param[in] task Task whose stack guard tripped.
+ */
+void sched_overflow_notify(task_t *task);
 #endif
 
 void sched_init(void);
@@ -57,9 +76,11 @@ int  sched_wait_wake_one_nosched(waitq_t *wq) KERNEL_NONNULL(1);
 int  sched_wait_wake_one(waitq_t *wq) KERNEL_NONNULL(1);
 int  sched_wait_wake_all(waitq_t *wq) KERNEL_NONNULL(1);
 
-#if !UNIQUE_PRIORITIES
 void      sched_set_priority(task_t *task, uint8_t priority) KERNEL_NONNULL(1);
-#endif
 uint32_t *sched_prepare_next_task(uint32_t *current_sp);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* KERNEL_SCHED_H */

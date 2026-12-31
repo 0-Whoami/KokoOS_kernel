@@ -1,48 +1,21 @@
 /**
- * @file kernel/arch/arm/armv7em/src/arch.c
- * @brief ARMv7E-M architecture HAL: PendSV, BASEPRI, Thread-mode MSP idle, MPU, and FPU.
+ * @file kernel/arch/arm/armv6m/src/arch.c
+ * @brief ARMv6-M architecture HAL: PendSV, PRIMASK, Thread-mode MSP idle, and stack guard.
  */
 
 #include "../../../../src/sched_priv.h"
 #include <kernel/arch.h>
-#if ENABLE_TIMERS
 #include <kernel/board.h>
-#endif
-
-#if HAS_MPU
-/** @brief Cortex-M MemoryManagement fault handler for MPU stack-guard violation. */
-void MemManage_Handler(void);
-#endif
 
 #define SCB_SHPR3_ADDR 0xE000ED20u
-#define SCB_SHCSR_ADDR 0xE000ED24u
-#define SCB_CPACR_ADDR 0xE000ED88u
-#define MPU_CTRL_ADDR  0xE000ED94u
-#define MPU_RBAR_ADDR  0xE000ED9Cu
-#define MPU_RASR_ADDR  0xE000EDA0u
-#define FPU_FPCCR_ADDR 0xE000EF34u
 
 void arch_init(void)
 {
     volatile uint32_t *shpr3 = (volatile uint32_t *)SCB_SHPR3_ADDR;
-    /* Lowest priority for PendSV. */
-    *shpr3 |= 0x00FF0000u;
+    /* Lowest priority for PendSV (byte 2 of SHPR3). */
+    *shpr3 = *shpr3 | 0x00C00000u;
 
-#if ENABLE_TIMERS
     board_timer_init();
-#endif
-
-#if HAS_FPU
-    *(volatile uint32_t *)SCB_CPACR_ADDR |= (0xFu << 20);
-    *(volatile uint32_t *)FPU_FPCCR_ADDR |= 0xC0000000u;
-    __asm__ volatile("dsb\nisb" ::: "memory");
-#endif
-
-#if HAS_MPU
-    *(volatile uint32_t *)SCB_SHCSR_ADDR |= (1u << 16);
-    *(volatile uint32_t *)MPU_CTRL_ADDR   = 0x5u;
-    __asm__ volatile("dsb\nisb" ::: "memory");
-#endif
 }
 
 uint32_t *arch_stack_init(void *stack_base, size_t stack_bytes,
@@ -63,29 +36,22 @@ uint32_t *arch_stack_init(void *stack_base, size_t stack_bytes,
 #endif
     sp[-8] = (uint32_t)(uintptr_t)arg;                      /* r0 */
 
-#if HAS_FPU
-    sp[-9] = 0xFFFFFFFDu;                                   /* EXC_RETURN */
-    return sp - 17;
-#else
     return sp - 16;
-#endif
 }
 
-_Noreturn void arch_stop_scheduler(void)
+[[noreturn]] void arch_stop_scheduler(void)
 {
     for (;;) {
         __asm__ volatile("wfi");
     }
 }
 
-_Noreturn void arch_idle_loop(void)
+[[noreturn]] void arch_idle_loop(void)
 {
     for (;;) {
-#if ENABLE_HOOKS
         if (sched_ready_mask == 0u) {
             sched_idle_enter_hook();
         }
-#endif
 #if ENABLE_TIMERS
         uint32_t key = arch_irq_lock();
         sched_idle_sync_locked();
@@ -96,9 +62,7 @@ _Noreturn void arch_idle_loop(void)
             __asm__ volatile("dsb\nwfi\nisb\n" ::: "memory");
         }
         __asm__ volatile("cpsie i\n" ::: "memory");
-#if ENABLE_HOOKS
         sched_idle_exit_hook();
-#endif
         if (sched_ready_mask != 0u) {
             uint32_t rkey = arch_irq_lock();
             sched_reschedule_locked();
@@ -106,16 +70,6 @@ _Noreturn void arch_idle_loop(void)
         }
     }
 }
-
-#if HAS_MPU
-void MemManage_Handler(void)
-{
-#if ENABLE_STACK_GUARD
-    sched_overflow_notify(sched_ctx.current);
-#endif
-    arch_stop_scheduler();
-}
-#endif
 
 #if ENABLE_STACK_GUARD
 #define STACK_GUARD_CANARY 0xA5A55A5Au
@@ -136,15 +90,5 @@ int arch_stack_guard_check(const void *stack_base, const uint32_t *stack_ptr)
     uintptr_t guard = arm_stack_guard_addr(stack_base);
     return (uintptr_t)stack_ptr > guard &&
            *(const volatile uint32_t *)guard == STACK_GUARD_CANARY;
-}
-#endif
-
-#if HAS_MPU
-void arch_mpu_set_stack_guard(const void *stack_base)
-{
-    uintptr_t addr = ((uintptr_t)stack_base + 31u) & ~(uintptr_t)31u;
-    *(volatile uint32_t *)MPU_RBAR_ADDR = (uint32_t)(addr | (1u << 4) | 7u);
-    *(volatile uint32_t *)MPU_RASR_ADDR = (4u << 1) | 1u;
-    __asm__ volatile("dsb\nisb" ::: "memory");
 }
 #endif

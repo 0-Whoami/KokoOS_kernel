@@ -6,12 +6,10 @@
 #include "sched_priv.h"
 #include <kernel/arch.h>
 
-#if ENABLE_DYN_TASK
-
 /** @brief Sentinel dynamic pool index indicating allocation failure (`dyn_tcbs[]` is 0-indexed). */
 #define DYN_IDX_NONE 0xFFu
 
-_Static_assert(MAX_DYNAMIC_TASKS >= 1 && MAX_DYNAMIC_TASKS <= 31,
+static_assert(MAX_DYNAMIC_TASKS >= 1 && MAX_DYNAMIC_TASKS <= 31,
                "MAX_DYNAMIC_TASKS must be in [1, 31] to fit the 32-task system limit");
 
 /** @brief Valid index bitmask covering `0..MAX_DYNAMIC_TASKS-1`. */
@@ -19,7 +17,7 @@ _Static_assert(MAX_DYNAMIC_TASKS >= 1 && MAX_DYNAMIC_TASKS <= 31,
 
 /** @brief Pool of dynamically allocated TCBs placed contiguously in `.bss.tcbs.2`. */
 static task_t dyn_tcbs[MAX_DYNAMIC_TASKS]
-    __attribute__((section(".bss.tcbs.2"), used, aligned(_Alignof(task_t))));
+    __attribute__((section(".bss.tcbs.2"), used, aligned(alignof(task_t))));
 
 /** @brief Aligned default stacks (`DEFAULT_STACK_SIZE` bytes each) for `dyn_tcbs[]`. */
 static uint8_t default_stacks[MAX_DYNAMIC_TASKS][DEFAULT_STACK_SIZE]
@@ -85,5 +83,3 @@ int task_create(task_id_t *out_id, void *stack_addr, size_t stack_bytes,
     arch_irq_unlock(key);
     return EOK;
 }
-
-#endif /* ENABLE_DYN_TASK */

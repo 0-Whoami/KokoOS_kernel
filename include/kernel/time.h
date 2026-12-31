@@ -14,7 +14,7 @@
 extern "C" {
 #endif
 
-_Static_assert((COUNTER_HZ % 1000000ULL) == 0ULL && COUNTER_HZ >= 1000000ULL,
+KERNEL_STATIC_ASSERT((COUNTER_HZ % 1000000ULL) == 0ULL && COUNTER_HZ >= 1000000ULL,
                "COUNTER_HZ must be a positive multiple of 1,000,000 Hz");
 
 /** @brief Exact integer ticks per microsecond resolved at compile time. */
@@ -125,7 +125,7 @@ int task_sleep_us(uint64_t us);
 /** @brief Checked `task_sleep_us` macro rejecting out-of-range compile-time constants. */
 #define task_sleep_us(us) (__extension__({                                        \
     uint64_t _k_us = (uint64_t)(us);                                              \
-    _Static_assert(                                                               \
+    KERNEL_STATIC_ASSERT(                                                               \
         __builtin_choose_expr(__builtin_constant_p(us), (uint64_t)(us), 0ULL) <=  \
             TIME_MAX_DELAY_US,                                                    \
         "Constant task_sleep_us() argument exceeds TICK_MAX_DELAY");              \
@@ -149,7 +149,7 @@ static inline int task_sleep_ms(uint32_t ms)
 /** @brief Checked `task_sleep_ms` macro rejecting out-of-range compile-time constants. */
 #define task_sleep_ms(ms) (__extension__({                                        \
     uint32_t _k_ms = (uint32_t)(ms);                                              \
-    _Static_assert(                                                               \
+    KERNEL_STATIC_ASSERT(                                                               \
         __builtin_choose_expr(__builtin_constant_p(ms),                         \
                               (uint64_t)(ms) * 1000ULL, 0ULL) <= TIME_MAX_DELAY_US,\
         "Constant task_sleep_ms() argument exceeds TICK_MAX_DELAY");              \

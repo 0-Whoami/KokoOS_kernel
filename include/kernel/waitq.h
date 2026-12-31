@@ -40,8 +40,8 @@ static_assert(sizeof(wait1_t) == 1u, "wait1_t must be 1 byte");
 /** @brief Zero-initializer for a static or stack-allocated @ref wait1_t. */
 #define WAIT1_INIT {}
 #else
-_Static_assert(sizeof(waitq_t) == 1u, "waitq_t must be 1 byte");
-_Static_assert(sizeof(wait1_t) == 1u, "wait1_t must be 1 byte");
+KERNEL_STATIC_ASSERT(sizeof(waitq_t) == 1u, "waitq_t must be 1 byte");
+KERNEL_STATIC_ASSERT(sizeof(wait1_t) == 1u, "wait1_t must be 1 byte");
 /** @brief Zero-initializer for a static or stack-allocated @ref waitq_t. */
 #define WAITQ_INIT { 0 }
 /** @brief Zero-initializer for a static or stack-allocated @ref wait1_t. */

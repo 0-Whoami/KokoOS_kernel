@@ -363,7 +363,9 @@ static void test_tickless_fake_clock_suite(void)
     tick_t ticks_out = (tick_t)0;
     ASSERT_TRUE(time_us_to_ticks(0ULL, &ticks_out) == EOK && ticks_out == (tick_t)0);
     ASSERT_TRUE(time_us_to_ticks(1ULL, &ticks_out) == EOK && ticks_out >= (tick_t)1);
+#if ENABLE_RUNTIME_CHECKS
     ASSERT_TRUE(time_us_to_ticks(UINT64_MAX, NULL) == -EINVAL);
+#endif
     ASSERT_TRUE(time_us_to_ticks(UINT64_MAX, &ticks_out) == -EOVERFLOW);
     ASSERT_TRUE(task_sleep_ticks((tick_t)(TICK_MAX_DELAY + (tick_t)1)) == -EOVERFLOW);
 
@@ -492,6 +494,7 @@ static void *static_task_test_driver(void *arg)
     (void)arg;
     task_id_t sid = 0u;
 
+#if ENABLE_RUNTIME_CHECKS
     ASSERT_TRUE(task_create_static(NULL, static_stack, sizeof(static_stack),
                                    10u, 0u, static_join_worker, NULL, &sid) == -EINVAL);
     ASSERT_TRUE(task_create_static(&static_tcb, NULL, sizeof(static_stack),
@@ -503,6 +506,7 @@ static void *static_task_test_driver(void *arg)
     ASSERT_TRUE(task_create_static(&static_tcb, static_stack, sizeof(static_stack),
                                    (uint8_t)(MAX_PRIORITIES - 1), 0u,
                                    static_join_worker, NULL, &sid) == -EINVAL);
+#endif
 
     ASSERT_TRUE(task_create_static(&static_tcb, static_stack, sizeof(static_stack),
                                    8u, 0u, static_join_worker,
@@ -529,7 +533,7 @@ static void *static_task_test_driver(void *arg)
 static volatile int stack_overflow_hits;
 static task_t *volatile stack_overflow_task;
 
-static void test_overflow_handler(task_t *task)
+void sched_overflow_notify(task_t *task)
 {
     stack_overflow_task = task;
     stack_overflow_hits++;
@@ -562,7 +566,6 @@ static void *stack_overflow_worker(void *arg)
 static void *stack_guard_test_driver(void *arg)
 {
     (void)arg;
-    sched_set_overflow_handler(test_overflow_handler);
     stack_overflow_hits = 0;
     stack_overflow_task = NULL;
     memset(static_stack, 0, sizeof(static_stack) / 2u);
@@ -572,7 +575,6 @@ static void *stack_guard_test_driver(void *arg)
     ASSERT_TRUE(task_join(sid, NULL) == EOK);
     ASSERT_TRUE(stack_overflow_hits == 1);
     ASSERT_TRUE(stack_overflow_task == &static_tcb);
-    sched_set_overflow_handler(NULL);
     return NULL;
 }
 #endif
@@ -614,7 +616,8 @@ static void test_audit_invariants(void)
     ASSERT_TRUE(mutex_destroy(&zero_mtx) == EOK);
     ASSERT_TRUE(cond_destroy(&zero_cond) == EOK);
 
-    /* Public Category A boundary checks remain enforced in release builds. */
+#if ENABLE_RUNTIME_CHECKS
+    /* Public NULL boundary checks are compiled in when ENABLE_RUNTIME_CHECKS == 1. */
     ASSERT_TRUE(mutex_init(NULL) == -EINVAL);
     ASSERT_TRUE(mutex_destroy(NULL) == -EINVAL);
     ASSERT_TRUE(mutex_lock(NULL) == -EINVAL);
@@ -628,6 +631,7 @@ static void test_audit_invariants(void)
     ASSERT_TRUE(cond_signal(NULL) == -EINVAL);
     ASSERT_TRUE(cond_broadcast(NULL) == -EINVAL);
     ASSERT_TRUE(time_us_to_ticks(100ULL, NULL) == -EINVAL);
+#endif
 
     tick_t ticks = (tick_t)0;
     ASSERT_TRUE(time_us_to_ticks(123456ULL, &ticks) == EOK);

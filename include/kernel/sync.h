@@ -43,11 +43,11 @@ static_assert(alignof(mutex_t) >= 2u, "mutex_t must be at least 2-byte aligned")
 static_assert(sizeof(mutex_t) == 2u, "mutex_t without PI must be 2 bytes");
 #endif
 #else
-_Static_assert(offsetof(mutex_t, owner) == 0u && offsetof(mutex_t, wq) == 1u,
+KERNEL_STATIC_ASSERT(offsetof(mutex_t, owner) == 0u && offsetof(mutex_t, wq) == 1u,
                "mutex_t owner and wq must share the first 16-bit halfword");
-_Static_assert(_Alignof(mutex_t) >= 2u, "mutex_t must be at least 2-byte aligned");
+KERNEL_STATIC_ASSERT(KERNEL_ALIGNOF(mutex_t) >= 2u, "mutex_t must be at least 2-byte aligned");
 #if !ENABLE_PI
-_Static_assert(sizeof(mutex_t) == 2u, "mutex_t without PI must be 2 bytes");
+KERNEL_STATIC_ASSERT(sizeof(mutex_t) == 2u, "mutex_t without PI must be 2 bytes");
 #endif
 #endif
 

@@ -29,7 +29,7 @@ static_assert(sizeof(event_t) == 8u, "event_t must be 8 bytes");
 /** @brief Zero-initializer for a static or stack-allocated @ref event_t. */
 #define EVENT_INIT {}
 #else
-_Static_assert(sizeof(event_t) == 8u, "event_t must be 8 bytes");
+KERNEL_STATIC_ASSERT(sizeof(event_t) == 8u, "event_t must be 8 bytes");
 /** @brief Zero-initializer for a static or stack-allocated @ref event_t. */
 #define EVENT_INIT { 0 }
 #endif

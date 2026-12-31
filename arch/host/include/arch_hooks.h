@@ -9,6 +9,10 @@
 #include <kernel/time.h>
 #include <stdint.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /** @brief Enables (`1`) or disables (`0`) deterministic fake clock mode in host HAL. */
 void arch_host_fake_clock_enable(int enable);
 
@@ -26,5 +30,9 @@ void arch_host_set_pending_irq(int pending);
 
 /** @brief Registers a callback executed inside `arch_idle_wait()` in fake-clock mode. */
 void arch_host_set_idle_step_cb(void (*cb)(void));
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* ARCH_HOST_HOOKS_H */

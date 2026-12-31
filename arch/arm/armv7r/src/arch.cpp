@@ -1,25 +1,37 @@
 /**
- * @file kernel/arch/arm/armv6m/src/arch.c
- * @brief ARMv6-M architecture HAL: PendSV, PRIMASK, Thread-mode MSP idle, and stack guard.
+ * @file kernel/arch/arm/armv7r/src/arch.c
+ * @brief ARMv7-R (Cortex-R5F) architecture HAL: deferred yield state, VFPv3-D16 init, System-mode idle, and stack guard.
  */
 
 #include "../../../../src/sched_priv.h"
 #include <kernel/arch.h>
-#if ENABLE_TIMERS
 #include <kernel/board.h>
-#endif
 
-#define SCB_SHPR3_ADDR 0xE000ED20u
+/** @brief Non-zero when a context switch is deferred until leaving the outermost IRQ lock or ISR. */
+volatile uint32_t arch_yield_pending;
+/** @brief Active IRQ handler nesting depth (`0` in System mode task/idle context). */
+volatile uint32_t arch_irq_nest;
 
 void arch_init(void)
 {
-    volatile uint32_t *shpr3 = (volatile uint32_t *)SCB_SHPR3_ADDR;
-    /* Lowest priority for PendSV (byte 2 of SHPR3). */
-    *shpr3 |= 0x00C00000u;
+    arch_yield_pending = 0u;
+    arch_irq_nest      = 0u;
 
-#if ENABLE_TIMERS
-    board_timer_init();
+#if HAS_FPU
+    uint32_t cpacr;
+    __asm__ volatile("mrc p15, 0, %0, c1, c0, 2" : "=r"(cpacr));
+    cpacr |= (0xFu << 20); /* Enable full access to CP10 and CP11 */
+    __asm__ volatile(
+        "mcr p15, 0, %0, c1, c0, 2\n"
+        "isb\n"
+        "mov r1, #0x40000000\n"
+        "vmsr fpexc, r1\n"
+        :
+        : "r"(cpacr)
+        : "r1", "memory");
 #endif
+
+    board_timer_init();
 }
 
 uint32_t *arch_stack_init(void *stack_base, size_t stack_bytes,
@@ -28,36 +40,40 @@ uint32_t *arch_stack_init(void *stack_base, size_t stack_bytes,
 {
     uintptr_t top = ((uintptr_t)stack_base + stack_bytes) & ~(uintptr_t)(ARCH_EXC_STACK_ALIGN - 1u);
     uint32_t *sp  = (uint32_t *)top;
+    uint32_t addr = (uint32_t)(uintptr_t)entry;
 
-    /* Only write non-zero words; static stacks are zeroed in .bss and fresh
-     * AAPCS entry functions do not read r1-r3, r12, or r4-r11 on entry. */
-    sp[-1] = 0x01000000u;                                   /* xPSR: Thumb */
-    sp[-2] = (uint32_t)((uintptr_t)entry & ~(uintptr_t)1u); /* PC */
+    /* Hardware-compatible rfeia frame at the top of the stack (highest addresses). */
+    sp[-1] = (addr & 1u) ? 0x3Fu : 0x1Fu;   /* SPSR: SYS mode, IRQ enabled, T bit from entry */
+    sp[-2] = addr & ~(uint32_t)1u;          /* PC */
 #if ENABLE_TASK_EXIT
-    sp[-3] = (uint32_t)(uintptr_t)on_exit;                  /* LR */
+    sp[-3] = (uint32_t)(uintptr_t)on_exit;  /* LR */
 #else
     (void)on_exit;
 #endif
-    sp[-8] = (uint32_t)(uintptr_t)arg;                      /* r0 */
+    sp[-16] = (uint32_t)(uintptr_t)arg;     /* r0 */
 
+#if HAS_FPU
+    /* Reserve 34 words below r0 for d0-d15 (32), fpscr (1), and alignment pad (1). */
+    return sp - 50;
+#else
     return sp - 16;
+#endif
 }
 
-_Noreturn void arch_stop_scheduler(void)
+[[noreturn]] void arch_stop_scheduler(void)
 {
+    __asm__ volatile("cpsid i" ::: "memory");
     for (;;) {
         __asm__ volatile("wfi");
     }
 }
 
-_Noreturn void arch_idle_loop(void)
+[[noreturn]] void arch_idle_loop(void)
 {
     for (;;) {
-#if ENABLE_HOOKS
         if (sched_ready_mask == 0u) {
             sched_idle_enter_hook();
         }
-#endif
 #if ENABLE_TIMERS
         uint32_t key = arch_irq_lock();
         sched_idle_sync_locked();
@@ -68,9 +84,7 @@ _Noreturn void arch_idle_loop(void)
             __asm__ volatile("dsb\nwfi\nisb\n" ::: "memory");
         }
         __asm__ volatile("cpsie i\n" ::: "memory");
-#if ENABLE_HOOKS
         sched_idle_exit_hook();
-#endif
         if (sched_ready_mask != 0u) {
             uint32_t rkey = arch_irq_lock();
             sched_reschedule_locked();

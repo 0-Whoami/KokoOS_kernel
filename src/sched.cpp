@@ -8,35 +8,20 @@
 #include <kernel/critical.h>
 #include <kernel/waitq.h>
 
-_Static_assert(offsetof(task_t, stack_ptr) == 0,
+static_assert(offsetof(task_t, stack_ptr) == 0,
                "stack_ptr must be the first member of task_t");
-_Static_assert(offsetof(sched_ctx_t, current) == 0,
+static_assert(offsetof(sched_ctx_t, current) == 0,
                "sched_ctx.current must be at offset 0 for context.S");
-_Static_assert(offsetof(sched_ctx_t, pending) == sizeof(task_t *),
+static_assert(offsetof(sched_ctx_t, pending) == sizeof(task_t *),
                "sched_ctx.pending must follow current for context.S");
-_Static_assert(TASK_NONE == 0u, "TASK_NONE must be 0");
-_Static_assert(TASK_UNUSED == 0u, "TASK_UNUSED must be 0");
+static_assert(TASK_NONE == 0u, "TASK_NONE must be 0");
+static_assert(TASK_UNUSED == 0u, "TASK_UNUSED must be 0");
 
-/** @brief Whether task_t carries the intrusive circular queue `next` link. */
-#define HAS_WAITQ_LINK (!UNIQUE_PRIORITIES || ENABLE_SYNC || ENABLE_EVENT)
-
-#if TARGET_HOST
-/** @brief Static TCB for the host idle fiber (index `0`) in `.bss.tcbs.0`. */
-task_t sched_idle_task
-    __attribute__((section(".bss.tcbs.0"), used, aligned(_Alignof(task_t))));
-/** @brief Aligned stack buffer for the host idle fiber. */
-static uint8_t idle_stack[IDLE_STACK_SIZE] __attribute__((aligned(TASK_STACK_ALIGN)));
-/** @brief Number of live user tasks (excluding idle) for host scheduler shutdown. */
-static uint16_t active_user_tasks;
-#endif
-
-/** @brief Ready bitmap: bit `p` in Profile G (`sched_ready_tail[p] != TASK_NONE`), or bit `rank` in Profile S. */
+/** @brief Ready bitmap: bit `p` when `sched_ready_tail[p] != TASK_NONE`. */
 uint32_t sched_ready_mask;
 
-#if !UNIQUE_PRIORITIES
 /** @brief Per-priority circular FIFO ready-queue tail slot indices (`TASK_NONE` when empty). */
 uint8_t sched_ready_tail[MAX_PRIORITIES - 1];
-#endif
 
 /** @brief Consolidated currently-running and deferred-switch task pointers. */
 sched_ctx_t sched_ctx;
@@ -44,24 +29,6 @@ sched_ctx_t sched_ctx;
 #if ENABLE_SYNC
 /** @brief Cached current task slot ID (`0` when idle or before sched_start()). */
 uint8_t sched_cur_id;
-#endif
-
-/**
- * @brief Updates cached @ref sched_cur_id to match @p cur when `ENABLE_SYNC == 1`.
- */
-static inline void sched_sync_cur_id(const task_t *cur)
-{
-#if ENABLE_SYNC
-    sched_cur_id = cur ? sched_tcb_id(cur) : 0u;
-#else
-    (void)cur;
-#endif
-}
-
-#if ENABLE_HOOKS
-/** @brief Registered optional idle enter/exit callbacks (invoked unlocked around sleep). */
-static sched_idle_hook_t idle_enter_hook;
-static sched_idle_hook_t idle_exit_hook;
 #endif
 
 #if ENABLE_TIMERS
@@ -72,23 +39,25 @@ static tick_t  armed_deadline;
 static uint8_t armed_valid;
 #endif
 
-#if ENABLE_RR && (RR_SLICE_US > 0)
-/** @brief Compiled round-robin slice length in `COUNTER_HZ` ticks (`>= 1`). */
+#if ENABLE_TIMERS
+/** @brief Fixed equal-priority round-robin quantum in microseconds. */
+#define SCHED_RR_SLICE_US 1000u
+/** @brief Round-robin quantum converted to counter ticks, with a one-tick minimum. */
 #define RR_SLICE_TICKS_U64 \
-    ((((uint64_t)RR_SLICE_US * TICKS_PER_US) > 0ULL) \
-         ? ((uint64_t)RR_SLICE_US * TICKS_PER_US)    \
+    ((((uint64_t)SCHED_RR_SLICE_US * TICKS_PER_US) > 0ULL) \
+         ? ((uint64_t)SCHED_RR_SLICE_US * TICKS_PER_US)    \
          : 1ULL)
 
-_Static_assert(RR_SLICE_TICKS_U64 <= (uint64_t)TICK_MAX_DELAY,
-               "RR_SLICE_US exceeds TICK_MAX_DELAY");
+static_assert(RR_SLICE_TICKS_U64 <= (uint64_t)TICK_MAX_DELAY,
+               "scheduler round-robin slice exceeds TICK_MAX_DELAY");
 
+/** @brief Round-robin quantum in the configured counter tick type. */
 #define RR_SLICE_TICKS ((tick_t)RR_SLICE_TICKS_U64)
 
 static tick_t  rr_deadline;
 static uint8_t rr_active;
 #endif
 
-#if HAS_WAITQ_LINK
 /**
  * @brief Appends @p task to the tail of circular singly-linked queue @p tail.
  */
@@ -108,7 +77,6 @@ static void cq_push_back(uint8_t *tail, task_t *task)
     *tail = id;
 }
 
-#if !TARGET_HOST && !UNIQUE_PRIORITIES
 /**
  * @brief Prepends @p task to the head of circular singly-linked queue @p tail.
  */
@@ -127,7 +95,6 @@ static void cq_push_front(uint8_t *tail, task_t *task)
         tp->next   = id;
     }
 }
-#endif
 
 /**
  * @brief Pops and returns the head task from circular singly-linked queue @p tail.
@@ -150,7 +117,6 @@ static task_t *cq_pop_front(uint8_t *tail)
     return head;
 }
 
-#if !UNIQUE_PRIORITIES || (ENABLE_TIMERS && (ENABLE_SYNC || ENABLE_EVENT))
 /**
  * @brief Removes @p target from circular singly-linked queue @p tail.
  */
@@ -184,53 +150,33 @@ static void cq_remove(uint8_t *tail, task_t *target)
         prev    = sched_tcb(prev_id);
     }
 }
-#endif
-#endif /* HAS_WAITQ_LINK */
 
 void sched_ready_enqueue(task_t *task)
 {
-#if UNIQUE_PRIORITIES
-    uint32_t rank = sched_task_rank(task);
-    KERNEL_ASSERT(rank < 32u);
-    sched_ready_mask |= (1u << rank);
-#else
     KERNEL_ASSERT(task->priority < IDLE_PRIORITY);
     uint8_t prio = task->priority;
     cq_push_back(&sched_ready_tail[prio], task);
     sched_ready_mask |= (1u << prio);
-#endif
 }
 
-#if !TARGET_HOST
 /**
  * @brief Enqueues @p task at the head of its ready queue when displaced before PendSV runs.
  */
-static void sched_ready_enqueue_front(task_t *task)
+void sched_ready_enqueue_front(task_t *task)
 {
-#if UNIQUE_PRIORITIES
-    sched_ready_enqueue(task);
-#else
     KERNEL_ASSERT(task->priority < IDLE_PRIORITY);
     uint8_t prio = task->priority;
     cq_push_front(&sched_ready_tail[prio], task);
     sched_ready_mask |= (1u << prio);
-#endif
 }
-#endif
 
 void sched_ready_dequeue(task_t *task)
 {
-#if UNIQUE_PRIORITIES
-    uint32_t rank = sched_task_rank(task);
-    KERNEL_ASSERT(rank < 32u);
-    sched_ready_mask &= ~(1u << rank);
-#else
     uint8_t prio = task->priority;
     cq_remove(&sched_ready_tail[prio], task);
     if (sched_ready_tail[prio] == TASK_NONE) {
         sched_ready_mask &= ~(1u << prio);
     }
-#endif
 }
 
 /**
@@ -239,16 +185,11 @@ void sched_ready_dequeue(task_t *task)
 static task_t *sched_ready_pop_highest(void)
 {
     uint32_t bit = sched_ctz32(sched_ready_mask);
-#if UNIQUE_PRIORITIES
-    sched_ready_mask &= ~(1u << bit);
-    return sched_task_by_rank(bit);
-#else
     task_t *next = cq_pop_front(&sched_ready_tail[bit]);
     if (sched_ready_tail[bit] == TASK_NONE) {
         sched_ready_mask &= ~(1u << bit);
     }
     return next;
-#endif
 }
 
 #if ENABLE_TIMERS
@@ -316,12 +257,8 @@ static void rearm_deadline_locked(uint8_t have_now, tick_t now)
     int    has_sleep = (sleep_head != TASK_NONE);
     tick_t earliest  = has_sleep ? sched_tcb(sleep_head)->deadline : (tick_t)0;
 
-#if ENABLE_RR && (RR_SLICE_US > 0)
-    task_t *cur = sched_ctx.current;
-    if (cur &&
-#if TARGET_HOST
-        cur != &sched_idle_task &&
-#endif
+    task_t *cur = sched_port_running_task(sched_ctx.current);
+    if (cur && !sched_port_is_idle_task(cur) &&
         cur->state == TASK_RUNNING &&
         sched_ready_tail[cur->priority] != TASK_NONE) {
         if (!rr_active) {
@@ -338,10 +275,6 @@ static void rearm_deadline_locked(uint8_t have_now, tick_t now)
     } else {
         rr_active = 0u;
     }
-#else
-    (void)have_now;
-    (void)now;
-#endif
 
     if (!has_sleep) {
         if (armed_valid) {
@@ -392,51 +325,34 @@ void sched_deadline_sync_locked(tick_t now)
 
 static void switch_to_locked(task_t *prev, task_t *next)
 {
-#if !TARGET_HOST
-    if (next == SCHED_IDLE_TOKEN) {
-#if ENABLE_RR && (RR_SLICE_US > 0)
+    if (sched_port_is_idle_token(next)) {
+#if ENABLE_TIMERS
         rr_active = 0u;
 #endif
-        sched_ctx.pending = SCHED_IDLE_TOKEN;
-        arch_yield();
+        sched_port_switch_to_idle();
         return;
     }
-#endif
     next->state = TASK_RUNNING;
     if (next == prev) {
-#if !TARGET_HOST
-        sched_ctx.pending = NULL;
-#endif
+        sched_port_clear_pending();
         return;
     }
 
-#if ENABLE_RR && (RR_SLICE_US > 0)
+#if ENABLE_TIMERS
     rr_active = 0u;
 #endif
 
-#if TARGET_HOST
-    sched_ctx.current = next;
-    sched_sync_cur_id(next);
-    arch_switch_context(&prev->stack_ptr, next->stack_ptr);
-#else
-    sched_ctx.pending = next;
-    arch_yield();
-#endif
+    sched_port_switch_context(prev, next);
 }
 
-#if ENABLE_RR && (RR_SLICE_US > 0)
+#if ENABLE_TIMERS
 void sched_rotate_rr_locked(void)
 {
-#if !TARGET_HOST
-    if (sched_ctx.pending) {
+    if (sched_port_has_pending_switch()) {
         return;
     }
-#endif
     task_t *prev = sched_ctx.current;
-    if (!prev ||
-#if TARGET_HOST
-        prev == &sched_idle_task ||
-#endif
+    if (!prev || sched_port_is_idle_task(prev) ||
         prev->state != TASK_RUNNING) {
         return;
     }
@@ -470,7 +386,9 @@ static void reschedule_with_now_locked(uint8_t have_now, tick_t now)
 #endif
 
     task_t *prev = sched_ctx.current;
-#if !TARGET_HOST
+    if (!prev && !sched_port_can_start_without_current()) {
+        return;
+    }
     if (!prev) {
         if (sched_ready_mask == 0u) {
 #if ENABLE_TIMERS
@@ -479,13 +397,10 @@ static void reschedule_with_now_locked(uint8_t have_now, tick_t now)
             return;
         }
         task_t *pend = sched_ctx.pending;
-        if (pend && pend != SCHED_IDLE_TOKEN && pend->state == TASK_RUNNING) {
+        if (pend && !sched_port_is_idle_token(pend) &&
+            pend->state == TASK_RUNNING) {
             uint32_t top = sched_ctz32(sched_ready_mask);
-#if UNIQUE_PRIORITIES
-            if (top >= sched_task_rank(pend)) {
-#else
             if (top >= pend->priority) {
-#endif
 #if ENABLE_TIMERS
                 rearm_deadline_locked(have_now, now);
 #endif
@@ -496,41 +411,25 @@ static void reschedule_with_now_locked(uint8_t have_now, tick_t now)
         }
         task_t *next      = sched_ready_pop_highest();
         next->state       = TASK_RUNNING;
-        sched_ctx.pending = next;
-        arch_yield();
+        sched_port_start_without_current(next);
 #if ENABLE_TIMERS
         rearm_deadline_locked(have_now, now);
 #endif
         return;
     }
-#else
-    if (!prev) {
-        return;
-    }
-#endif
 
-#if TARGET_HOST
-    task_t *running = prev;
-#else
-    /* Compare and requeue against the pending task when PendSV has not switched yet. */
-    task_t *running = (sched_ctx.pending && sched_ctx.pending != SCHED_IDLE_TOKEN)
-                          ? sched_ctx.pending
-                          : prev;
-#endif
+    task_t *running = sched_port_running_task(prev);
 
-#if ENABLE_STACK_GUARD && TARGET_HOST
-    if (!arch_stack_guard_check(prev->stack_base, prev->stack_ptr)) {
+#if ENABLE_STACK_GUARD
+    if (sched_port_check_stack_before_switch() &&
+        !arch_stack_guard_check(prev->stack_base, prev->stack_ptr)) {
         sched_overflow_notify(prev);
     }
 #endif
 
     if (sched_ready_mask == 0u) {
         if (running->state != TASK_RUNNING) {
-#if TARGET_HOST
-            switch_to_locked(prev, &sched_idle_task);
-#else
-            switch_to_locked(prev, SCHED_IDLE_TOKEN);
-#endif
+            switch_to_locked(prev, sched_port_idle_target());
         }
 #if ENABLE_TIMERS
         rearm_deadline_locked(have_now, now);
@@ -541,19 +440,9 @@ static void reschedule_with_now_locked(uint8_t have_now, tick_t now)
     uint32_t top = sched_ctz32(sched_ready_mask);
     if (running->state == TASK_RUNNING) {
         int preempt;
-#if UNIQUE_PRIORITIES
-#if TARGET_HOST
-        preempt = (running == &sched_idle_task) || (top < sched_task_rank(running));
-#else
-        preempt = (top < sched_task_rank(running));
-#endif
-#elif ENABLE_RR && (RR_SLICE_US > 0)
-#if !TARGET_HOST
+#if ENABLE_TIMERS
         preempt = (running != prev) ? (top < running->priority)
                                     : (top <= running->priority);
-#else
-        preempt = (top <= running->priority);
-#endif
 #else
         preempt = (top < running->priority);
 #endif
@@ -564,18 +453,8 @@ static void reschedule_with_now_locked(uint8_t have_now, tick_t now)
             return;
         }
         running->state = TASK_READY;
-#if TARGET_HOST
-        if (running != &sched_idle_task)
-#endif
-        {
-#if !TARGET_HOST
-            if (running != prev) {
-                sched_ready_enqueue_front(running);
-            } else
-#endif
-            {
-                sched_ready_enqueue(running);
-            }
+        if (!sched_port_is_idle_task(running)) {
+            sched_port_enqueue_displaced(running, prev);
         }
     }
 
@@ -598,7 +477,6 @@ uint32_t sched_block_unlock(uint32_t key)
     return arch_irq_lock();
 }
 
-#if !TARGET_HOST
 int sched_has_ready_or_pending_irq(void)
 {
     if (sched_ready_mask != 0u || sched_ctx.pending != NULL) {
@@ -629,24 +507,14 @@ void sched_idle_sync_locked(void)
 }
 #endif
 
-#if ENABLE_HOOKS
-void sched_idle_enter_hook(void)
+__attribute__((weak)) void sched_idle_enter_hook(void)
 {
-    if (idle_enter_hook) {
-        idle_enter_hook();
-    }
 }
 
-void sched_idle_exit_hook(void)
+__attribute__((weak)) void sched_idle_exit_hook(void)
 {
-    if (idle_exit_hook) {
-        idle_exit_hook();
-    }
 }
-#endif
-#endif /* !TARGET_HOST */
 
-#if TARGET_HOST
 static void *idle_entry(void *arg)
 {
     (void)arg;
@@ -656,15 +524,18 @@ static void *idle_entry(void *arg)
         if (sleep_head != TASK_NONE) {
             sched_deadline_sync_locked(arch_counter_read());
         }
-        if (active_user_tasks == 0u && sleep_head == TASK_NONE)
+        if (!sched_port_has_user_tasks() && sleep_head == TASK_NONE)
 #else
-        if (active_user_tasks == 0u)
+        if (!sched_port_has_user_tasks())
 #endif
         {
             sched_ctx.current     = NULL;
             sched_ctx.pending     = NULL;
             sched_sync_cur_id(NULL);
-            sched_idle_task.state = TASK_READY;
+            task_t *idle = sched_port_idle_task();
+            if (idle) {
+                idle->state = TASK_READY;
+            }
             arch_irq_unlock(key);
             arch_stop_scheduler();
         }
@@ -676,23 +547,19 @@ static void *idle_entry(void *arg)
         }
 
 #if ENABLE_HOOKS
-        if (idle_enter_hook) {
-            arch_irq_unlock(key);
-            idle_enter_hook();
-            key = arch_irq_lock();
+        arch_irq_unlock(key);
+        sched_idle_enter_hook();
+        key = arch_irq_lock();
 #if ENABLE_TIMERS
-            if (sleep_head != TASK_NONE) {
-                sched_deadline_sync_locked(arch_counter_read());
-            }
+        if (sleep_head != TASK_NONE) {
+            sched_deadline_sync_locked(arch_counter_read());
+        }
 #endif
-            if (sched_ready_mask != 0u) {
-                reschedule_with_now_locked(0u, (tick_t)0);
-                arch_irq_unlock(key);
-                if (idle_exit_hook) {
-                    idle_exit_hook();
-                }
-                continue;
-            }
+        if (sched_ready_mask != 0u) {
+            reschedule_with_now_locked(0u, (tick_t)0);
+            arch_irq_unlock(key);
+            sched_idle_exit_hook();
+            continue;
         }
 #endif
 
@@ -711,24 +578,20 @@ static void *idle_entry(void *arg)
             }
             arch_irq_unlock(key);
 #if ENABLE_HOOKS
-            if (idle_enter_hook && idle_exit_hook) {
-                idle_exit_hook();
-            }
+            sched_idle_exit_hook();
 #endif
             continue;
         }
 #endif
 
-        arch_idle_wait();
+        sched_port_idle_wait();
 #if ENABLE_TIMERS
         armed_valid = 0u;
 #endif
 #if ENABLE_HOOKS
-        if (idle_exit_hook) {
-            arch_irq_unlock(key);
-            idle_exit_hook();
-            key = arch_irq_lock();
-        }
+        arch_irq_unlock(key);
+        sched_idle_exit_hook();
+        key = arch_irq_lock();
 #endif
 #if ENABLE_TIMERS
         sched_deadline_sync_locked(arch_counter_read());
@@ -740,7 +603,6 @@ static void *idle_entry(void *arg)
     }
     return NULL;
 }
-#endif /* TARGET_HOST */
 
 void sched_free_slot_only(task_t *t)
 {
@@ -757,10 +619,10 @@ void sched_free_slot_and_tcb(task_t *t)
 #endif
 }
 
-static void task_setup(task_t *tcb,
-                       void *stack_addr, size_t stack_bytes,
-                       uint8_t priority, uint8_t flags,
-                       void *(*entry)(void *), void *arg)
+void sched_task_setup(task_t *tcb,
+                      void *stack_addr, size_t stack_bytes,
+                      uint8_t priority, uint8_t flags,
+                      void *(*entry)(void *), void *arg)
 {
 #if ENABLE_TIMERS
     tcb->deadline = (tick_t)0;
@@ -780,18 +642,12 @@ static void task_setup(task_t *tcb,
 #if ENABLE_SYNC && ENABLE_PI
     tcb->held_mutexes = NULL;
 #endif
-#if !UNIQUE_PRIORITIES
     tcb->priority = priority;
-#else
-    (void)priority;
-#endif
 #if ENABLE_PI
     tcb->base_priority = priority;
 #endif
     tcb->flags = flags;
-#if HAS_WAITQ_LINK
     tcb->next = TASK_NONE;
-#endif
 #if ENABLE_STACK_GUARD || HAS_MPU
     tcb->stack_base = stack_addr;
 #endif
@@ -815,10 +671,8 @@ void sched_task_init_and_schedule(task_t *tcb,
                                   void *(*entry)(void *), void *arg,
                                   task_id_t *out_id)
 {
-    task_setup(tcb, stack_addr, stack_bytes, priority, flags, entry, arg);
-#if TARGET_HOST
-    active_user_tasks++;
-#endif
+    sched_task_setup(tcb, stack_addr, stack_bytes, priority, flags, entry, arg);
+    sched_port_task_created();
     sched_ready_enqueue(tcb);
 
     if (out_id) {
@@ -835,46 +689,29 @@ void sched_task_init_and_schedule(task_t *tcb,
 #endif
 }
 
-#if ENABLE_HOOKS
-void sched_set_idle_hooks(sched_idle_hook_t on_enter, sched_idle_hook_t on_exit)
-{
-    uint32_t key    = arch_irq_lock();
-    idle_enter_hook = on_enter;
-    idle_exit_hook  = on_exit;
-    arch_irq_unlock(key);
-}
-#endif
-
-#if TARGET_HOST
-/** @brief Resets all scheduler globals and TCB states between host unit test suites. */
+/** @brief Resets scheduler globals and TCB states before initializing any port. */
 static void sched_reset(void)
 {
     sched_ready_mask  = 0u;
     sched_ctx.current = NULL;
     sched_ctx.pending = NULL;
     sched_sync_cur_id(NULL);
-    active_user_tasks = 0u;
+    sched_port_reset_state();
 #if ENABLE_TIMERS
     sleep_head     = TASK_NONE;
     armed_deadline = (tick_t)0;
     armed_valid    = 0u;
 #endif
-#if ENABLE_HOOKS
-    idle_enter_hook = NULL;
-    idle_exit_hook  = NULL;
-#endif
-#if ENABLE_RR && (RR_SLICE_US > 0)
+#if ENABLE_TIMERS
     rr_deadline = (tick_t)0;
     rr_active   = 0u;
 #endif
 #if ENABLE_TASK_ERRNO
     sched_boot_errno = 0;
 #endif
-#if !UNIQUE_PRIORITIES
     for (uint16_t i = 0; i < MAX_PRIORITIES - 1; i++) {
         sched_ready_tail[i] = TASK_NONE;
     }
-#endif
     for (task_t *t = __start_tcbs; t < __stop_tcbs; t++) {
         t->state = TASK_UNUSED;
     }
@@ -882,44 +719,27 @@ static void sched_reset(void)
     sched_dyn_reset();
 #endif
 }
-#endif
 
 void sched_init(void)
 {
-#if TARGET_HOST
     sched_reset();
-#endif
     arch_init();
-#if TARGET_HOST
-    task_setup(&sched_idle_task, idle_stack, IDLE_STACK_SIZE, IDLE_PRIORITY,
-               TASK_FLAG_DETACHED | TASK_FLAG_STATIC, idle_entry, NULL);
-#endif
+    sched_port_prepare_idle(idle_entry);
 }
 
 void sched_start(void)
 {
     uint32_t key = arch_irq_lock();
-#if TARGET_HOST
-    /* Re-initialize idle fiber so multiple sched_start() runs never resume stale frames. */
-    task_setup(&sched_idle_task, idle_stack, IDLE_STACK_SIZE, IDLE_PRIORITY,
-               TASK_FLAG_DETACHED | TASK_FLAG_STATIC, idle_entry, NULL);
-    task_t *first = &sched_idle_task;
-#else
-    task_t *first = NULL;
-#endif
+    sched_port_prepare_idle(idle_entry);
+    task_t *first = sched_port_idle_task();
     if (sched_ready_mask != 0u) {
         first = sched_ready_pop_highest();
     }
-#if TARGET_HOST
-    first->state      = TASK_RUNNING;
-    sched_ctx.current = first;
-    sched_sync_cur_id(first);
-#else
     if (first) {
         first->state      = TASK_RUNNING;
         sched_ctx.current = first;
         sched_sync_cur_id(first);
-#if HAS_MPU
+#if HAS_MPU && TARGET_ARMV7EM
         arch_mpu_set_stack_guard(first->stack_base);
 #endif
     } else {
@@ -927,7 +747,6 @@ void sched_start(void)
         sched_sync_cur_id(NULL);
     }
     sched_ctx.pending = NULL;
-#endif
 #if ENABLE_TIMERS
     rearm_deadline_locked(0u, (tick_t)0);
 #endif
@@ -942,32 +761,17 @@ int task_create_static(task_t *tcb, void *stack_addr, size_t stack_bytes,
 {
 #if ENABLE_RUNTIME_CHECKS
     if (!tcb || !stack_addr || stack_bytes < 512u || !entry ||
-#if !UNIQUE_PRIORITIES
         priority >= IDLE_PRIORITY ||
-#endif
         (((uintptr_t)stack_addr & (TASK_STACK_ALIGN - 1u)) != 0u)) {
         return -EINVAL;
     }
 #endif
 
-#if TARGET_HOST
-    KERNEL_ASSERT((uintptr_t)tcb > (uintptr_t)__start_tcbs &&
-                  (uintptr_t)tcb < (uintptr_t)__stop_tcbs);
+    KERNEL_ASSERT(sched_port_tcb_is_user(tcb));
 #if ENABLE_RUNTIME_CHECKS
-    if ((uintptr_t)tcb <= (uintptr_t)__start_tcbs ||
-        (uintptr_t)tcb >= (uintptr_t)__stop_tcbs) {
+    if (!sched_port_tcb_is_user(tcb)) {
         return -EINVAL;
     }
-#endif
-#else
-    KERNEL_ASSERT((uintptr_t)tcb >= (uintptr_t)__start_tcbs &&
-                  (uintptr_t)tcb < (uintptr_t)__stop_tcbs);
-#if ENABLE_RUNTIME_CHECKS
-    if ((uintptr_t)tcb < (uintptr_t)__start_tcbs ||
-        (uintptr_t)tcb >= (uintptr_t)__stop_tcbs) {
-        return -EINVAL;
-    }
-#endif
 #endif
 
     uint32_t key = arch_irq_lock();
@@ -984,13 +788,11 @@ int task_create_static(task_t *tcb, void *stack_addr, size_t stack_bytes,
 }
 
 #if ENABLE_TASK_EXIT
-_Noreturn void task_exit(void *exit_value)
+[[noreturn]] void task_exit(void *exit_value)
 {
     uint32_t key  = arch_irq_lock();
     task_t  *self = sched_ctx.current;
-#if TARGET_HOST
-    active_user_tasks--;
-#endif
+    sched_port_task_exited();
 
 #if ENABLE_TASK_JOIN
     sched_join_on_exit(self, exit_value);
@@ -1001,15 +803,7 @@ _Noreturn void task_exit(void *exit_value)
 
     sched_reschedule_locked();
     arch_irq_unlock(key);
-    for (;;) {
-#if TARGET_HOST
-        key = arch_irq_lock();
-        arch_idle_wait();
-        arch_irq_unlock(key);
-#else
-        __asm__ volatile("wfi");
-#endif
-    }
+    sched_port_park_after_exit();
 }
 #endif
 
@@ -1031,19 +825,12 @@ task_id_t task_self(void)
 void task_yield(void)
 {
     uint32_t key = arch_irq_lock();
-#if !UNIQUE_PRIORITIES
     task_t *cur = sched_ctx.current;
-    if (cur &&
-#if TARGET_HOST
-        cur != &sched_idle_task &&
-#endif
+    if (cur && !sched_port_is_idle_task(cur) &&
         cur->state == TASK_RUNNING &&
         sched_ready_tail[cur->priority] != TASK_NONE &&
         (sched_ready_mask == 0u || sched_ctz32(sched_ready_mask) >= cur->priority)) {
-#if !TARGET_HOST
-        if (!sched_ctx.pending)
-#endif
-        {
+        if (!sched_port_has_pending_switch()) {
             uint8_t prio = cur->priority;
             cur->state   = TASK_READY;
             sched_ready_enqueue(cur);
@@ -1052,14 +839,13 @@ void task_yield(void)
                 sched_ready_mask &= ~(1u << prio);
             }
             switch_to_locked(cur, next);
-#if ENABLE_TIMERS && ENABLE_RR && (RR_SLICE_US > 0)
+#if ENABLE_TIMERS
             rearm_deadline_locked(0u, (tick_t)0);
 #endif
             arch_irq_unlock(key);
             return;
         }
     }
-#endif
     sched_reschedule_locked();
     arch_irq_unlock(key);
 }
@@ -1168,11 +954,7 @@ int (task_sleep_us)(uint64_t us)
 
 task_t *sched_task(uint8_t id)
 {
-#if TARGET_HOST
-    return ((size_t)id < sched_tcb_count()) ? sched_tcb(id) : NULL;
-#else
-    return (id != TASK_NONE && (size_t)id <= sched_tcb_count()) ? sched_tcb(id) : NULL;
-#endif
+    return sched_port_has_task_slot(id) ? sched_tcb(id) : NULL;
 }
 
 void wait1_wait_locked(wait1_t *w, uint32_t irq_key)
@@ -1191,48 +973,6 @@ void wait1_wait_locked(wait1_t *w, uint32_t irq_key)
     arch_irq_unlock(irq_key);
 }
 
-#if UNIQUE_PRIORITIES && !TARGET_HOST
-/**
- * @brief Hands off directly via `sched_ctx.pending` when @p woken preempts
- *        the active/pending task, avoiding ready-bitmap enqueue/`ctz`/dequeue.
- *
- * Falls back (`0`) when timers have pending deadlines or @p woken does not beat
- * the current/pending task.
- *
- * @param[in,out] woken Newly unblocked task (not yet enqueued in `sched_ready_mask`).
- * @return `1` if direct handoff occurred, `0` otherwise.
- * @pre Caller holds `arch_irq_lock()`.
- */
-static inline int sched_direct_handoff_locked(task_t *woken)
-{
-#if ENABLE_TIMERS
-    if (sleep_head != TASK_NONE) {
-        return 0;
-    }
-#endif
-    task_t *prev = sched_ctx.current;
-    task_t *pend = sched_ctx.pending;
-    if (prev && !sched_task_higher_prio(woken, prev)) {
-        return 0;
-    }
-    if (pend && pend != SCHED_IDLE_TOKEN &&
-        sched_task_rank(woken) >= sched_task_rank(pend)) {
-        return 0;
-    }
-    if (pend && pend != SCHED_IDLE_TOKEN) {
-        pend->state = TASK_READY;
-        sched_ready_enqueue_front(pend);
-    } else if (prev && prev->state == TASK_RUNNING) {
-        prev->state = TASK_READY;
-        sched_ready_enqueue(prev);
-    }
-    woken->state      = TASK_RUNNING;
-    sched_ctx.pending = woken;
-    arch_yield();
-    return 1;
-}
-#endif
-
 int wait1_wake_one(wait1_t *w)
 {
     uint32_t key = arch_irq_lock();
@@ -1243,12 +983,6 @@ int wait1_wake_one(wait1_t *w)
     }
     w->waiter    = TASK_NONE;
     task_t *task = sched_tcb(id);
-#if UNIQUE_PRIORITIES && !TARGET_HOST
-    if (sched_direct_handoff_locked(task)) {
-        arch_irq_unlock(key);
-        return 1;
-    }
-#endif
     task->state  = TASK_READY;
     sched_ready_enqueue(task);
     if (!sched_ctx.current || sched_task_higher_prio(task, sched_ctx.current)) {
@@ -1263,7 +997,6 @@ int wait1_wake_one(wait1_t *w)
     return 1;
 }
 
-#if HAS_WAITQ_LINK
 void sched_wait_enqueue(waitq_t *wq, uint32_t irq_key)
 {
     task_t *self = sched_ctx.current;
@@ -1355,11 +1088,6 @@ int sched_wait_wake_one(waitq_t *wq)
     if (!task) {
         return 0;
     }
-#if UNIQUE_PRIORITIES && !TARGET_HOST
-    if (sched_direct_handoff_locked(task)) {
-        return 1;
-    }
-#endif
     task->state = TASK_READY;
     sched_ready_enqueue(task);
     if (!sched_ctx.current || sched_task_higher_prio(task, sched_ctx.current)) {
@@ -1428,9 +1156,7 @@ int waitq_wake_all(waitq_t *wq)
     arch_irq_unlock(key);
     return woken;
 }
-#endif /* HAS_WAITQ_LINK */
 
-#if !UNIQUE_PRIORITIES
 void sched_set_priority(task_t *task, uint8_t priority)
 {
 #if ENABLE_RUNTIME_CHECKS
@@ -1438,11 +1164,7 @@ void sched_set_priority(task_t *task, uint8_t priority)
         return;
     }
 #endif
-    if (
-#if TARGET_HOST
-        task == &sched_idle_task ||
-#endif
-        task->priority == priority) {
+    if (sched_port_is_idle_task(task) || task->priority == priority) {
         return;
     }
     if (task->state == TASK_READY) {
@@ -1453,7 +1175,6 @@ void sched_set_priority(task_t *task, uint8_t priority)
         task->priority = priority;
     }
 }
-#endif
 
 #if ENABLE_TIMERS
 void sched_timer_isr(void)
@@ -1464,14 +1185,10 @@ void sched_timer_isr(void)
     tick_t now = arch_counter_read();
     sched_deadline_sync_locked(now);
 
-#if ENABLE_RR && (RR_SLICE_US > 0)
     if (rr_active && !deadline_before(now, rr_deadline)) {
         rr_active   = 0u;
         task_t *cur = sched_ctx.current;
-        if (cur &&
-#if TARGET_HOST
-            cur != &sched_idle_task &&
-#endif
+        if (cur && !sched_port_is_idle_task(cur) &&
             cur->state == TASK_RUNNING &&
             sched_ready_mask != 0u &&
             sched_ctz32(sched_ready_mask) >= cur->priority &&
@@ -1482,14 +1199,13 @@ void sched_timer_isr(void)
             return;
         }
     }
-#endif
 
     reschedule_with_now_locked(1u, now);
     arch_irq_unlock(key);
 }
 #endif /* ENABLE_TIMERS */
 
-#if !TARGET_HOST && ENABLE_SYNC && !(HAS_MPU || ENABLE_STACK_GUARD)
+#if ENABLE_SYNC && !(HAS_MPU || ENABLE_STACK_GUARD)
 /** @brief Updates cached @ref sched_cur_id from incoming TCB pointer (called by PendSV_Handler). */
 void sched_set_cur_id_from_tcb(const task_t *t)
 {
@@ -1504,8 +1220,7 @@ uint32_t *sched_prepare_next_task(uint32_t *current_sp)
         prev->stack_ptr = current_sp;
     }
     task_t *pend = sched_ctx.pending;
-#if !TARGET_HOST
-    if (pend == SCHED_IDLE_TOKEN) {
+    if (sched_port_is_idle_token(pend)) {
         sched_ctx.current = NULL;
         sched_ctx.pending = NULL;
         sched_sync_cur_id(NULL);
@@ -1514,9 +1229,8 @@ uint32_t *sched_prepare_next_task(uint32_t *current_sp)
             sched_overflow_notify(prev);
         }
 #endif
-        return (uint32_t *)SCHED_IDLE_TOKEN;
+        return (uint32_t *)pend;
     }
-#endif
     if (pend) {
         sched_ctx.current = pend;
         sched_ctx.pending = NULL;

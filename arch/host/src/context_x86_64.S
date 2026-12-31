@@ -3,7 +3,7 @@
  * @brief Fast SysV AMD64 callee-saved fiber context switch for x86_64 host targets.
  */
 
-#if defined(__x86_64__) && !defined(__ILP32__)
+#if defined(__ELF__) && defined(__x86_64__) && !defined(__ILP32__)
     .text
     .globl host_x86_64_swap
     .type host_x86_64_swap, @function

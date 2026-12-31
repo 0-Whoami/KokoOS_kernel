@@ -13,6 +13,10 @@
 
 #include <arch_inline.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /**
  * @brief Initializes architecture timers, interrupt priorities, and CPU/HAL state.
  *
@@ -148,7 +152,7 @@ void arch_idle_wait(void);
 /**
  * @brief Thread-mode MSP idle loop executed when no task is runnable on ARMv7E-M.
  */
-_Noreturn void arch_idle_loop(void);
+KERNEL_NORETURN void arch_idle_loop(void);
 #endif
 
 /**
@@ -158,7 +162,7 @@ _Noreturn void arch_idle_loop(void);
  *
  * @pre Called from idle task (host exit) or fatal fault handler with interrupts unlocked.
  */
-_Noreturn void arch_stop_scheduler(void);
+KERNEL_NORETURN void arch_stop_scheduler(void);
 
 #if ENABLE_STACK_GUARD
 /**
@@ -192,6 +196,10 @@ int arch_stack_guard_check(const void *stack_base, const uint32_t *stack_ptr);
  * @param[in] stack_base Lowest address of the incoming task's stack buffer.
  */
 void arch_mpu_set_stack_guard(const void *stack_base);
+#endif
+
+#ifdef __cplusplus
+}
 #endif
 
 #endif /* KERNEL_ARCH_H */

@@ -6,7 +6,6 @@ SECTIONS
         __start_tcbs_0 = .;
         KEEP(*(.bss.tcbs.0))
         __stop_tcbs_0 = .;
-        KEEP(*(SORT_BY_NAME(.bss.tcbs.p*)))
         KEEP(*(SORT_BY_NAME(.bss.tcbs.1*)))
         KEEP(*(SORT_BY_NAME(.bss.tcbs.2*)))
         __stop_tcbs = .;
@@ -19,7 +18,6 @@ SECTIONS
     }
     /DISCARD/ :
     {
-        *(.discard.prio)
         *(.discard.*)
     }
 }

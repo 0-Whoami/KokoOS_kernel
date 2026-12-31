@@ -1,27 +1,43 @@
 /**
  * @file kernel/arch/host/src/arch.c
- * @brief Host (POSIX/Linux) architecture HAL with ucontext_t fibers and CLOCK_MONOTONIC / fake-clock support.
+ * @brief Host architecture HAL with platform-backed clock/wait and task contexts.
  */
-
-#ifndef _GNU_SOURCE
-/** @brief Enable GNU/POSIX extensions (`ucontext_t`, `syscall`) on Linux/glibc. */
-#define _GNU_SOURCE
-#endif
 
 #include <arch_hooks.h>
 #include <kernel/arch.h>
+#include <kernel/board.h>
 #include <kernel/debug.h>
 
 #include <stdint.h>
-#include <sys/syscall.h>
-#include <time.h>
-#if !defined(__x86_64__) || defined(__ILP32__)
+
+#if HOST_PLATFORM_WINDOWS
+#if !defined(_WIN64) || !defined(__x86_64__)
+#error "The Windows host port currently requires the x86-64 ABI"
+#endif
+#define HOST_X86_64_CONTEXT 1
+#elif HOST_FAST_CONTEXT && defined(__ELF__) && defined(__x86_64__) && !defined(__ILP32__)
+#define HOST_X86_64_CONTEXT 1
+#else
+#define HOST_X86_64_CONTEXT 0
+#endif
+
+#if HOST_X86_64_CONTEXT
+extern "C" {
+#if HOST_PLATFORM_WINDOWS
+void host_win64_swap(void **from_rsp, void *to_rsp);
+void host_win64_trampoline(void);
+#else
+void host_x86_64_swap(void **from_rsp, void *to_rsp);
+void host_x86_64_trampoline(void);
+#endif
+void host_x86_64_entry(void *raw);
+}
+#else
 #include <ucontext.h>
 #endif
-#include <unistd.h>
 
-#if defined(__x86_64__) && !defined(__ILP32__)
-/** @brief Fast x86_64 SysV ABI callee-saved context frame placed at stack base. */
+#if HOST_X86_64_CONTEXT
+/** @brief Host x86-64 callee-saved context frame placed at stack base. */
 typedef struct {
     void *rsp;                /**< Saved stack pointer. */
     void *(*entry)(void *);   /**< Task wrapper entry point. */
@@ -29,10 +45,6 @@ typedef struct {
     void (*on_exit)(void *);  /**< Exit callback invoked with return value. */
     uint32_t saved_irq_depth; /**< Per-fiber `irq_depth` preserved across switches. */
 } host_frame_t;
-
-void host_x86_64_swap(void **from_rsp, void *to_rsp);
-void host_x86_64_trampoline(void);
-void host_x86_64_entry(void *raw);
 
 static void           *boot_rsp;
 #else
@@ -47,12 +59,12 @@ typedef struct {
     uint32_t saved_irq_depth;/**< Per-fiber `irq_depth` preserved across `swapcontext()`. */
 } host_frame_t;
 
-_Static_assert(offsetof(host_frame_t, context) == 0,
+static_assert(offsetof(host_frame_t, context) == 0,
                "context must be first member of host_frame_t");
 
 static ucontext_t      boot_context;
 #endif
-static struct timespec boot_time;
+static uint64_t        boot_time_ns;
 static uint32_t        irq_depth;
 
 static tick_t          host_deadline_target;
@@ -62,13 +74,8 @@ static tick_t          host_fake_now;
 static uint8_t         host_pending_irq;
 static void          (*host_idle_step_cb)(void);
 
-static void host_read_monotonic(struct timespec *ts)
-{
-    clock_gettime(CLOCK_MONOTONIC, ts);
-}
-
-#if defined(__x86_64__) && !defined(__ILP32__)
-void host_x86_64_entry(void *raw)
+#if HOST_X86_64_CONTEXT
+extern "C" void host_x86_64_entry(void *raw)
 {
     host_frame_t *frame = (host_frame_t *)raw;
     irq_depth           = frame->saved_irq_depth;
@@ -78,6 +85,7 @@ void host_x86_64_entry(void *raw)
     }
 }
 #else
+#if UINTPTR_MAX > UINT32_MAX
 static void host_task_trampoline(uint32_t hi, uint32_t lo)
 {
     uintptr_t     raw   = ((uintptr_t)hi << 32) | (uintptr_t)lo;
@@ -88,8 +96,20 @@ static void host_task_trampoline(uint32_t hi, uint32_t lo)
         frame->on_exit(ret);
     }
 }
+#else
+static void host_task_trampoline(uint32_t raw)
+{
+    host_frame_t *frame = (host_frame_t *)(uintptr_t)raw;
+    irq_depth           = frame->saved_irq_depth;
+    void         *ret   = frame->entry(frame->arg);
+    if (frame->on_exit) {
+        frame->on_exit(ret);
+    }
+}
+#endif
 #endif
 
+extern "C" {
 void arch_host_fake_clock_enable(int enable)
 {
     host_fake_clock_on     = enable ? 1u : 0u;
@@ -126,6 +146,7 @@ void arch_host_set_idle_step_cb(void (*cb)(void))
 {
     host_idle_step_cb = cb;
 }
+}
 
 void arch_init(void)
 {
@@ -133,7 +154,8 @@ void arch_init(void)
     host_deadline_is_armed = 0u;
     host_deadline_target   = (tick_t)0;
     host_pending_irq       = 0u;
-    host_read_monotonic(&boot_time);
+    board_host_init();
+    boot_time_ns = board_host_monotonic_ns();
 }
 
 uint32_t *arch_stack_init(void *stack_base, size_t stack_bytes,
@@ -147,8 +169,18 @@ uint32_t *arch_stack_init(void *stack_base, size_t stack_bytes,
     frame->on_exit          = on_exit;
     frame->saved_irq_depth  = 0u;
 
-#if defined(__x86_64__) && !defined(__ILP32__)
+#if HOST_X86_64_CONTEXT
     uintptr_t sp_top = ((uintptr_t)stack_base + stack_bytes) & ~(uintptr_t)15u;
+#if HOST_PLATFORM_WINDOWS
+    uint64_t *sp = (uint64_t *)(sp_top - 36u * sizeof(uint64_t));
+    for (size_t i = 0; i < 36u; i++) {
+        sp[i] = 0u;
+    }
+    sp[20] = 0x037F00001F80ULL; /* Default x87 control word and MXCSR. */
+    sp[25] = (uint64_t)(uintptr_t)frame;
+    sp[30] = (uint64_t)(uintptr_t)host_win64_trampoline;
+    frame->rsp = (void *)sp;
+#else
     uint64_t *sp     = (uint64_t *)sp_top;
     *(--sp) = 0ULL;
     *(--sp) = (uint64_t)(uintptr_t)host_x86_64_trampoline;
@@ -159,6 +191,7 @@ uint32_t *arch_stack_init(void *stack_base, size_t stack_bytes,
     *(--sp) = 0ULL; /* r14 */
     *(--sp) = 0ULL; /* r15 */
     frame->rsp = (void *)sp;
+#endif
     return (uint32_t *)frame;
 #else
     size_t        pad       = (size_t)(aligned - (uintptr_t)stack_base);
@@ -169,10 +202,15 @@ uint32_t *arch_stack_init(void *stack_base, size_t stack_bytes,
     frame->context.uc_stack.ss_size = stack_bytes - pad - hdr_bytes;
     frame->context.uc_link          = NULL;
 
+#if UINTPTR_MAX > UINT32_MAX
     uintptr_t ptr = (uintptr_t)frame;
     uint32_t  hi  = (uint32_t)(ptr >> 32);
     uint32_t  lo  = (uint32_t)(ptr & 0xFFFFFFFFu);
     makecontext(&frame->context, (void (*)(void))host_task_trampoline, 2, hi, lo);
+#else
+    makecontext(&frame->context, (void (*)(void))host_task_trampoline, 1,
+                (uint32_t)(uintptr_t)frame);
+#endif
 
     return (uint32_t *)&frame->context;
 #endif
@@ -182,8 +220,12 @@ void arch_start_first_task(uint32_t *first_sp)
 {
     host_frame_t *next = (host_frame_t *)first_sp;
     irq_depth          = next->saved_irq_depth;
-#if defined(__x86_64__) && !defined(__ILP32__)
+#if HOST_X86_64_CONTEXT
+#if HOST_PLATFORM_WINDOWS
+    host_win64_swap(&boot_rsp, next->rsp);
+#else
     host_x86_64_swap(&boot_rsp, next->rsp);
+#endif
 #else
     swapcontext(&boot_context, &next->context);
 #endif
@@ -196,19 +238,27 @@ void arch_switch_context(uint32_t **from_sp, uint32_t *to_sp)
     if (prev != next) {
         prev->saved_irq_depth = irq_depth;
         irq_depth             = next->saved_irq_depth;
-#if defined(__x86_64__) && !defined(__ILP32__)
+#if HOST_X86_64_CONTEXT
+#if HOST_PLATFORM_WINDOWS
+        host_win64_swap(&prev->rsp, next->rsp);
+#else
         host_x86_64_swap(&prev->rsp, next->rsp);
+#endif
 #else
         swapcontext(&prev->context, &next->context);
 #endif
     }
 }
 
-_Noreturn void arch_stop_scheduler(void)
+[[noreturn]] void arch_stop_scheduler(void)
 {
-#if defined(__x86_64__) && !defined(__ILP32__)
+#if HOST_X86_64_CONTEXT
     void *unused_rsp = NULL;
+#if HOST_PLATFORM_WINDOWS
+    host_win64_swap(&unused_rsp, boot_rsp);
+#else
     host_x86_64_swap(&unused_rsp, boot_rsp);
+#endif
 #else
     setcontext(&boot_context);
 #endif
@@ -237,21 +287,14 @@ static tick_t host_counter_read_raw(void)
     if (host_fake_clock_on) {
         return host_fake_now;
     }
-    struct timespec now;
-    host_read_monotonic(&now);
-    int64_t sec  = (int64_t)now.tv_sec - (int64_t)boot_time.tv_sec;
-    int64_t nsec = (int64_t)now.tv_nsec - (int64_t)boot_time.tv_nsec;
-    if (sec < 0) {
-        return (tick_t)0;
-    }
-    int64_t total_ns = sec * 1000000000LL + nsec;
-    if (total_ns <= 0) {
+    uint64_t total_ns = board_host_monotonic_ns() - boot_time_ns;
+    if (total_ns == 0u) {
         return (tick_t)0;
     }
 #if TICKS_PER_US == 1ULL
-    return (tick_t)((uint64_t)total_ns / 1000ULL);
+    return (tick_t)(total_ns / 1000ULL);
 #else
-    return (tick_t)(((uint64_t)total_ns * TICKS_PER_US) / 1000ULL);
+    return (tick_t)((total_ns * TICKS_PER_US) / 1000ULL);
 #endif
 }
 
@@ -311,7 +354,6 @@ void arch_idle_wait(void)
         wait_ticks   = (diff > 0) ? (uint64_t)diff : 0ULL;
     }
     if (wait_ticks > 0ULL) {
-        struct timespec req;
 #if TICKS_PER_US == 1ULL
         uint64_t        ns_total = wait_ticks * 1000ULL;
 #else
@@ -320,9 +362,7 @@ void arch_idle_wait(void)
         if (ns_total == 0ULL) {
             ns_total = 1000ULL;
         }
-        req.tv_sec  = (time_t)(ns_total / 1000000000ULL);
-        req.tv_nsec = (long)(ns_total % 1000000000ULL);
-        (void)syscall(SYS_clock_nanosleep, CLOCK_MONOTONIC, 0, &req, NULL);
+        board_host_sleep_ns(ns_total);
     }
     host_deadline_is_armed = 0u;
     irq_depth              = saved_depth;

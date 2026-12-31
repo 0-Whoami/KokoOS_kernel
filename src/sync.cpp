@@ -7,9 +7,7 @@
 #include <kernel/arch.h>
 #include <kernel/sync.h>
 
-#if ENABLE_SYNC
-
-_Static_assert(TASK_NONE == 0u, "Zero-initialized sync structs require TASK_NONE == 0");
+static_assert(TASK_NONE == 0u, "Zero-initialized sync structs require TASK_NONE == 0");
 
 /**
  * @brief Records ownership of @p m on @p self without touching `held_mutexes` (lazy PI).
@@ -111,7 +109,7 @@ int mutex_init(mutex_t *m)
         return -EINVAL;
     }
 #endif
-    *m = (mutex_t){ 0 };
+    *m = mutex_t{};
     return EOK;
 }
 
@@ -298,5 +296,3 @@ int cond_broadcast(cond_t *c)
     return EOK;
 }
 #endif /* ENABLE_CONDVAR */
-
-#endif /* ENABLE_SYNC */

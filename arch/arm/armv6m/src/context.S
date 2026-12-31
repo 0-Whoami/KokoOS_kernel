@@ -5,10 +5,6 @@
 
 #include <kernel/config.h>
 
-#define MINIMAL_PROFILE_S_TCB8 \
-    (UNIQUE_PRIORITIES && !ENABLE_TIMERS && !ENABLE_PI && \
-     !ENABLE_TASK_JOIN && !ENABLE_TASK_ERRNO && !ENABLE_STACK_GUARD && !HAS_MPU)
-
     .syntax unified
     .thumb
 
@@ -20,11 +16,7 @@
     .extern sched_prepare_next_task
 #elif ENABLE_SYNC
     .extern sched_cur_id
-#if MINIMAL_PROFILE_S_TCB8
-    .extern __start_tcbs
-#else
     .extern sched_set_cur_id_from_tcb
-#endif
 #endif
     .extern sched_ctx
 
@@ -149,15 +141,6 @@ PendSV_Handler:
     movs r0, #0
     str r0, [r1, #4]            /* sched_ctx.pending = NULL */
 #if ENABLE_SYNC
-#if MINIMAL_PROFILE_S_TCB8
-    ldr r0, =__start_tcbs
-    mov r1, r12
-    subs r0, r1, r0
-    lsrs r0, r0, #3
-    adds r0, r0, #1
-    ldr r1, =sched_cur_id
-    strb r0, [r1]
-#else
     mov r0, r12
     push {r2, r3}
     mov r1, lr
@@ -170,7 +153,6 @@ PendSV_Handler:
     pop {r1}
     mov lr, r1
     pop {r2, r3}
-#endif
 #endif
     cmp r3, #0
     bne .Lload_next

@@ -9,6 +9,10 @@
 #include <kernel/debug.h>
 #include <kernel/sched.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /** @brief Task flag bit indicating resources and slot are reclaimed immediately on exit. */
 #define TASK_FLAG_DETACHED 0x01u
 /** @brief Task flag bit indicating the TCB and stack are caller-supplied static storage. */
@@ -18,103 +22,28 @@
 /** @brief Task flag bit indicating a timed wait expired with `-ETIMEDOUT`. */
 #define TASK_FLAG_TIMEDOUT 0x08u
 
-/** @brief Lowest scheduler priority level (idle sentinel on host; upper bound for user priorities). */
+/** @brief Lowest scheduler priority level (upper bound for user priorities). */
 #define IDLE_PRIORITY ((uint8_t)(MAX_PRIORITIES - 1))
 
 extern task_t   __start_tcbs[];
 extern task_t   __stop_tcbs[];
-#if TARGET_HOST
-extern task_t   sched_idle_task;
-#endif
 extern uint32_t sched_ready_mask;
 #if ENABLE_SYNC
 /** @brief Cached current task slot ID (`0` when idle or before sched_start()). */
 extern uint8_t  sched_cur_id;
 #endif
-#if !UNIQUE_PRIORITIES
 extern uint8_t  sched_ready_tail[MAX_PRIORITIES - 1];
-#endif
 
-#if !TARGET_HOST && ENABLE_SYNC && !(HAS_MPU || ENABLE_STACK_GUARD)
-void    sched_set_cur_id_from_tcb(const task_t *t);
+#if ENABLE_SYNC && !(HAS_MPU || ENABLE_STACK_GUARD)
+void sched_set_cur_id_from_tcb(const task_t *t);
 #endif
 
 /**
- * @brief Resolves a non-zero task slot ID to its `task_t *` pointer.
- *
- * On `TARGET_HOST`, slot `0` is `sched_idle_task` (`&__start_tcbs[id]`).
- * On `TARGET_ARMV7EM`, `__start_tcbs[0]` is user task `1` (`&__start_tcbs[id - 1u]`).
+ * @brief Returns the number of TCB slots in the linker-defined task table.
  */
-static inline task_t *sched_tcb(uint8_t id)
-{
-#if TARGET_HOST
-    return &__start_tcbs[id];
-#else
-    return &__start_tcbs[id - 1u];
-#endif
-}
-
-/**
- * @brief Computes a task's 1-based slot ID (or `0` for `sched_idle_task` on host) from pointer offset.
- */
-static inline uint8_t sched_tcb_id(const task_t *t)
-{
-#if TARGET_HOST
-    return (uint8_t)(t - __start_tcbs);
-#else
-    return (uint8_t)((t - __start_tcbs) + 1);
-#endif
-}
-
 static inline size_t sched_tcb_count(void)
 {
     return (size_t)(__stop_tcbs - __start_tcbs);
-}
-
-#if UNIQUE_PRIORITIES
-/**
- * @brief Returns the zero-based static priority rank (`0` = highest) for `Profile S`.
- */
-static inline uint32_t sched_task_rank(const task_t *t)
-{
-#if TARGET_HOST
-    return (uint32_t)(t - __start_tcbs) - 1u;
-#else
-    return (uint32_t)(t - __start_tcbs);
-#endif
-}
-
-/**
- * @brief Returns the TCB corresponding to a zero-based static priority rank.
- */
-static inline task_t *sched_task_by_rank(uint32_t rank)
-{
-#if TARGET_HOST
-    return &__start_tcbs[rank + 1u];
-#else
-    return &__start_tcbs[rank];
-#endif
-}
-#endif
-
-/**
- * @brief Returns non-zero if task @p a has strictly higher priority than task @p b.
- */
-static inline int sched_task_higher_prio(const task_t *a, const task_t *b)
-{
-#if UNIQUE_PRIORITIES
-#if TARGET_HOST
-    if (b == &sched_idle_task) {
-        return a != &sched_idle_task;
-    }
-    if (a == &sched_idle_task) {
-        return 0;
-    }
-#endif
-    return sched_task_rank(a) < sched_task_rank(b);
-#else
-    return a->priority < b->priority;
-#endif
 }
 
 /**
@@ -132,13 +61,50 @@ static inline uint32_t sched_ctz32(uint32_t mask)
 void    sched_free_slot_only(task_t *t);
 void    sched_free_slot_and_tcb(task_t *t);
 void    sched_ready_enqueue(task_t *t);
+void    sched_ready_enqueue_front(task_t *t);
 void    sched_ready_dequeue(task_t *t);
+void    sched_task_setup(task_t *tcb,
+                         void *stack_addr, size_t stack_bytes,
+                         uint8_t priority, uint8_t flags,
+                         void *(*entry)(void *), void *arg);
 void    sched_task_init_and_schedule(task_t *tcb,
                                      void *stack_addr, size_t stack_bytes,
                                      uint8_t priority, uint8_t flags,
                                      void *(*entry)(void *), void *arg,
                                      task_id_t *out_id);
 void    sched_reschedule_locked(void);
+
+void sched_port_reset_state(void);
+void sched_port_prepare_idle(void *(*idle_entry)(void *));
+void sched_port_task_created(void);
+void sched_port_task_exited(void);
+int  sched_port_has_user_tasks(void);
+void sched_port_idle_wait(void);
+KERNEL_NORETURN void sched_port_park_after_exit(void);
+KERNEL_NORETURN void sched_port_stack_fault(void);
+
+#if ENABLE_TIMERS
+void    sched_deadline_sync_locked(tick_t now);
+void    sched_rearm_deadline_locked(tick_t now);
+#endif
+#if ENABLE_TIMERS
+void    sched_rotate_rr_locked(void);
+#endif
+
+static inline void sched_sync_cur_id(const task_t *cur);
+#include <sched_port.h>
+
+/**
+ * @brief Updates the cached current task ID when task identity caching is enabled.
+ */
+static inline void sched_sync_cur_id(const task_t *cur)
+{
+#if ENABLE_SYNC
+    sched_cur_id = cur ? sched_tcb_id(cur) : 0u;
+#else
+    (void)cur;
+#endif
+}
 
 /**
  * @brief Reschedules the current task, unlocks IRQs so deferred PendSV switches out
@@ -151,23 +117,9 @@ void    sched_reschedule_locked(void);
  */
 uint32_t sched_block_unlock(uint32_t key);
 
-#if ENABLE_TIMERS
-void    sched_deadline_sync_locked(tick_t now);
-void    sched_rearm_deadline_locked(tick_t now);
-#endif
-#if ENABLE_RR && (RR_SLICE_US > 0)
-void    sched_rotate_rr_locked(void);
-#endif
-
-#if !TARGET_HOST
 int     sched_has_ready_or_pending_irq(void);
 #if ENABLE_TIMERS
 void    sched_idle_sync_locked(void);
-#endif
-#if ENABLE_HOOKS
-void    sched_idle_enter_hook(void);
-void    sched_idle_exit_hook(void);
-#endif
 #endif
 
 #if ENABLE_DYN_TASK
@@ -179,12 +131,12 @@ void sched_dyn_free(task_t *t);
 void sched_join_on_exit(task_t *self, void *exit_value);
 #endif
 
-#if ENABLE_STACK_GUARD
-void sched_overflow_notify(task_t *task);
-#endif
-
 #if ENABLE_TASK_ERRNO
 extern int sched_boot_errno;
+#endif
+
+#ifdef __cplusplus
+}
 #endif
 
 #endif /* SCHED_PRIV_H */
